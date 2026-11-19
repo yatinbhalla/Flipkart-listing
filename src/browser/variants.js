@@ -801,6 +801,20 @@ export async function readRow(page, rowIdx) {
 }
 
 /**
+ * An axis value in one spelling, for comparing what was typed with what the matrix
+ * shows. A composite Brand Color is typed as "Pink & Off White" (one box per colour)
+ * but the matrix cell reads "Pink, Off White" — seen on the hooded towel variation,
+ * 2026-11-19, where every pair missed its row and was filled by position instead.
+ */
+export function axisText(value) {
+  return String(value ?? '')
+    .toLowerCase()
+    .replace(/\s*(?:&|,|\+)\s*/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
  * Where each variant actually sits in the matrix, keyed by its axis value.
  *
  * Flipkart does NOT list the rows in the order the variants were created. A run that
@@ -823,16 +837,18 @@ export async function rowsByAxisValue(page, axisName) {
   // numeric axis like Number of Holders can render as "Units : 3", and the wall
   // hanging organisers vary on exactly that. Exact match first, then the value as a
   // WHOLE token inside the cell — token matching, so "1" cannot match "12".
-  const texts = values.map((t) => t.toLowerCase());
+  const texts = values.map(axisText);
   return {
     texts,
     find(value) {
-      const want = String(value).trim().toLowerCase();
+      const want = axisText(value);
       if (!want) return undefined;
       const exact = texts.indexOf(want);
       if (exact !== -1) return exact;
       const token = new RegExp(`(^|[^0-9a-z])${want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^0-9a-z]|$)`, 'i');
-      const near = texts.findIndex((t) => token.test(t));
+      // Never let one colour match a combination row: "sky blue" inside "pink & sky blue".
+      const parts = (t) => t.split(' & ').length;
+      const near = texts.findIndex((t) => parts(t) === parts(want) && token.test(t));
       return near === -1 ? undefined : near;
     },
   };
