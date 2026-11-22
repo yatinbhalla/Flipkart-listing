@@ -93,7 +93,30 @@ export function vocabulary(path, v) {
       check: 'the wall space you have in mind',
     };
   }
-  if (vertical === 'Blanket') {
+  // A plush baby blanket with a corner cap shares the Blanket vertical with the
+  // muslin dohars, so the vertical alone would describe it as layered muslin. And
+  // with the full category path stored as its vertical, an equality test on
+  // 'Blanket' fails outright and the /baby|hooded/ rule below calls it a hooded
+  // baby towel. Tell it apart by what it is.
+  if (leaf === 'Blanket' && /\bcap\b|hooded/i.test(`${path.name} ${path.productType}`)) {
+    return {
+      noun: 'baby blanket with cap',
+      nouns: ['baby blanket with cap', 'hooded baby blanket', 'baby wrapping blanket', 'newborn blanket with cap'],
+      does: [
+        'wraps a baby snugly while the corner cap keeps their head covered',
+        'keeps a baby warm in the cot, the pram or on a lap',
+        'works as a cot blanket, a pram cover and a wrap on cool evenings',
+        'stays soft against baby skin wash after wash',
+      ],
+      where: ['cot', 'pram', 'car seat', 'nursery', 'travel bag'],
+      // Not the cap: the middles read "the ${detail} keeps it from looking plain",
+      // and the cap is already in the noun.
+      detail: list(v.design).join(' and ').toLowerCase() || 'cartoon print',
+      mount: '',
+      check: 'the cot or pram you have in mind',
+    };
+  }
+  if (leaf === 'Blanket') {
     return {
       noun: 'baby dohar',
       nouns: ['baby dohar', 'muslin dohar', 'baby wrap blanket', 'cotton dohar'],

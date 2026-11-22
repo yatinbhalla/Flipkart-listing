@@ -26,6 +26,7 @@ Catalogues saved 2026-10-12: Flipkart 3,954 verticals, Shopsy 1,600, Meesho 3,78
 | Hand / face towel | Health & Beauty / Bath and Spa / Bath Towels `#407` | Shopsy / Bathing Accessories / Shopsy Bath Towel | Home & Kitchen > Home Furnishings > Bathroom Linen > Hand & Face Towels |
 | Bath linen set | Home Furnishing / Bathing Accessories / Bath Linen Set `#448` | Shopsy / Bathing Accessories / Shopsy Bath Linen Set | (not mapped yet) |
 | Baby muslin dohar / blanket | Baby Care / Baby Bedding & Gear / Blanket `#256` | Shopsy / Baby Bedding & Gear / Shopsy Blanket `#5380` | Home & Living > Baby Care > Baby Blanket > Baby Blanket `#11025` |
+| Baby blanket with cap (plush, corner hood, 29x48 in) | Baby Care / Baby Bedding & Gear / Blanket `#256` (Type: Hooded Baby Blanket) | Shopsy / Baby Bedding & Gear / Shopsy Blanket `#5380` (Type: Hooded Baby Blanket) | Home & Living > Baby Care > Baby Blanket > Baby Blanket `#11025` |
 | Table cover (net, PVC) | Home & Kitchen Accessories / Kitchen & Table Linen / Table Cover `#2791` | Shopsy / Baby Bedding & Gear / Shopsy Table Cover `#5409` | Home & Kitchen > Home Furnishings > Kitchen Linens > Table Cloths |
 | Wall hanging organizer | Household Care & Supplies / Home Organizers & Storage / Hanging Organizers `#2392` | Shopsy / Home Organizers & Storage / Shopsy Hanging Organizer | Home & Kitchen > Home Decor > Decorative Accessories > Wall Decor & Hangings |
 | Aasan / prayer mat | Home Furnishing / Floor Coverings / Mat `#1802` | Shopsy / Baby Bedding & Gear / Shopsy Mat `#5366` | Home & Kitchen > Home Furnishings > Carpets & Rugs > Pooja Mats |
@@ -98,3 +99,21 @@ jacket, bib, plain pyjama and footed pyjama, in a yellow sports-ball and tiger p
   - Onesies & Rompers and Bodysuit: single garments.
   - Nightsuits and Pyjamas: sleepwear.
   - Active Clothing set: sportswear.
+
+## Baby blanket with cap: why these verticals
+
+Checked 2026-11-22 for the BBC_* products (`F:\Flipkart\BBC_P`, `_SK`, `_BR` and the
+pairs): a plush flannel baby blanket, 29 x 48 inch, with one corner sewn into a cap.
+
+- **Flipkart: Baby Care / Baby Bedding & Gear / Blanket**, the same vertical as the
+  muslin dohars. Its Type list has an exact value, *Hooded Baby Blanket*. Rejected:
+  - Sleeping Bag and Baby Bunting Bag: zipped, enclosed bags, not an open blanket.
+  - Home Furnishing / Bed Linen, Blankets & Accessories / Blanket: the adult branch.
+- **Shopsy: Shopsy Blanket**, the twin. Also offers *Hooded Baby Blanket*.
+- **Meesho: Baby Blanket > Baby Blanket**, as for the dohars, so all baby blankets sit in
+  one category. Home Furnishings > Baby & Nursery Bedding > Blankets & Swaddlers also
+  exists but was not used.
+
+Both Flipkart and Shopsy schemas were re-read on 2026-11-22. The field sets had not
+changed since September, but the old option lists were cut at 60 (no India in Country
+Of Origin), and Flipkart's Type list has since gained Flannel Blanket.
