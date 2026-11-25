@@ -8,6 +8,7 @@ import {
   getPath,
   savePath,
   deletePath,
+  setArchived,
   sharedImagesDir,
   sharedImagePaths,
   variantSharedImagePaths,
@@ -64,6 +65,23 @@ router.delete('/:id', async (req, res) => {
 //                catalogue: thirty versions across every path is ~1,590 calls and
 //                runs into the rate limit long before it finishes. Gemini phrases
 //                better, so it stays the default for regenerating a single path.
+/**
+ * POST /:id/archive — shelve a path that is out of stock, or bring it back.
+ *
+ * Body: { archived: true | false }, defaulting to true, so the common call is a bare
+ * POST. Nothing is deleted either way; see setArchived().
+ */
+router.post('/:id/archive', async (req, res) => {
+  const archived = req.body?.archived !== false;
+  const updated = await setArchived(req.params.id, archived);
+  if (!updated) return res.status(404).json({ error: 'Path not found.' });
+  broadcast({
+    type: 'info',
+    text: `${archived ? 'Archived' : 'Restored'}: ${updated.name}`,
+  });
+  res.json(updated);
+});
+
 router.post('/:id/copy', async (req, res) => {
   try {
     const config = await getPath(req.params.id);

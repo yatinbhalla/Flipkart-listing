@@ -126,6 +126,32 @@ export async function deletePath(id) {
 }
 
 /**
+ * Put a path out of use without destroying it, or bring it back.
+ *
+ * A product goes out of stock and its listings must stop going out, but the path is
+ * months of work — copy for every variant, a pool of 30 wordings each, the reused
+ * photographs, the Meesho mapping. Deleting it to stop listing it means rebuilding
+ * all of that on restock, so the only safe move today is to remember not to pick it,
+ * which is not a mechanism.
+ *
+ * Archived is a stored flag rather than a separate folder: the path keeps its id, so
+ * its images, its SKUs already in the ledger and anything referring to it by id
+ * still resolve, and restoring is one write rather than a move that could half-fail.
+ */
+export async function setArchived(id, archived) {
+  const config = await getPath(id);
+  if (!config) return null;
+  if (archived) {
+    config.archived = true;
+    config.archivedAt = new Date().toISOString();
+  } else {
+    delete config.archived;
+    delete config.archivedAt;
+  }
+  return savePath(id, config);
+}
+
+/**
  * Images 2–5 are the same for every listing on a path, so they are uploaded once
  * and reused. Only the Front View changes per listing (and per Colour / Pack-of
  * variant), which is what the user supplies at run time.

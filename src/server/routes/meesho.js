@@ -18,7 +18,7 @@ import {
 } from '../store.js';
 import { getMeeshoSession } from '../../browser/meesho/session.js';
 import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
-import { MAX_BATCH } from '../constants.js';
+import { MAX_BATCH, archivedBlocker } from '../constants.js';
 import { jitterPrice } from '../price.js';
 
 const router = express.Router();
@@ -249,6 +249,8 @@ async function runMeesho(req, res) {
   const { pathId, frontImages = [], variantImages = {}, repeat = 1, submit = false } = req.body || {};
   const path = await getPath(pathId);
   if (!path) return res.status(404).json({ error: 'Path not found.' });
+  const shelved = archivedBlocker(path);
+  if (shelved) return res.status(400).json({ error: shelved });
   const blocker = meeshoBlocker(path);
   if (blocker) return res.status(400).json({ error: blocker });
 

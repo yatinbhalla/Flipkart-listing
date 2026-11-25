@@ -47,3 +47,22 @@ export function variantNeedsImage(variant) {
  * AI calls.
  */
 export const COPY_POOL_SIZE = 30;
+
+/**
+ * Why an archived path is refused by the server and not only hidden in the UI.
+ *
+ * Hiding it from the pickers stops it being chosen, but a selection survives in a
+ * tab left open, and a run request carries nothing but an id. A listing that goes
+ * out for stock that does not exist is an order that cannot be filled, which costs
+ * far more than a refusal — so every route that can put a listing live checks it,
+ * the Meesho one included. It lives here because run.js imports meesho.js, so a
+ * shared helper in either of them would be a cycle.
+ */
+export function archivedBlocker(path) {
+  if (!path?.archived) return null;
+  return (
+    `"${path.name}" is archived — it was shelved as out of stock` +
+    `${path.archivedAt ? ` on ${String(path.archivedAt).slice(0, 10)}` : ''}. ` +
+    `Restore it from the Archived list before listing it.`
+  );
+}

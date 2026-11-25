@@ -19,7 +19,7 @@ import {
 } from '../store.js';
 import { getSession } from '../../browser/session.js';
 import * as L from '../../browser/listing.js';
-import { MAX_BATCH, variantNeedsImage } from '../constants.js';
+import { MAX_BATCH, variantNeedsImage, archivedBlocker } from '../constants.js';
 import { describeListing, listingSkus, fitModelName } from '../format.js';
 import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.js';
 import { jitterPrice } from '../price.js';
@@ -169,6 +169,10 @@ router.post('/preview', async (req, res) => {
   try {
     const path = await getPath(req.body.pathId);
     if (!path) return res.status(404).json({ error: 'Path not found.' });
+    // Preview allocates real SKUs from the ledger, so an archived path would burn
+    // them for a listing that cannot be made.
+    const shelved = archivedBlocker(path);
+    if (shelved) return res.status(400).json({ error: shelved });
     res.json({ variants: await buildListing(path) });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -250,6 +254,8 @@ async function run(req, res) {
   } = req.body;
   const path = await getPath(pathId);
   if (!path) return res.status(404).json({ error: 'Path not found.' });
+  const shelved = archivedBlocker(path);
+  if (shelved) return res.status(400).json({ error: shelved });
   const storefronts = (Array.isArray(partners) && partners.length ? partners : [partner]).map((p) =>
     String(p).toLowerCase(),
   );

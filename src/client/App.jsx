@@ -7,6 +7,7 @@ import CopyPanel from './components/CopyPanel.jsx';
 import SavedImagesBadge from './components/SavedImagesBadge.jsx';
 import PathPicker from './components/PathPicker.jsx';
 import ProductPicker from './components/ProductPicker.jsx';
+import ArchivedPaths from './components/ArchivedPaths.jsx';
 
 export default function App() {
   const { lines, events, clear } = useWebSocket();
@@ -59,7 +60,8 @@ export default function App() {
     // whatever selectedId was when it was registered. Reading the state variable
     // here would see `null` forever and reset the seller's choice to the first
     // path every time the window regained focus.
-    setSelectedId((current) => current || (data.length ? data[0].id : null));
+    const live = data.filter((p) => !p.archived);
+    setSelectedId((current) => current || (live.length ? live[0].id : null));
   }
 
   const selected = paths.find((p) => p.id === selectedId);
@@ -68,8 +70,30 @@ export default function App() {
   // exactly what makes it list as a multi-variant listing rather than a plain one.
   // Derived rather than flagged in config, so a path that gains or loses variants
   // moves rows on its own.
-  const singlePaths = paths.filter((p) => (p.variants?.length ?? 1) <= 1);
-  const variationPaths = paths.filter((p) => (p.variants?.length ?? 1) > 1);
+  // Archived paths are out of stock. They stay in `paths` so the drawer can list
+  // them and so a selected one still resolves, but everything that leads to a
+  // listing — the three pickers, the By-product arithmetic — sees only the live
+  // ones. A product you do not have is not a product you are failing to list.
+  const live = paths.filter((p) => !p.archived);
+  const archived = paths.filter((p) => p.archived);
+  const singlePaths = live.filter((p) => (p.variants?.length ?? 1) <= 1);
+  const variationPaths = live.filter((p) => (p.variants?.length ?? 1) > 1);
+
+  async function setArchived(id, value) {
+    const res = await fetch(`/api/paths/${id}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived: value }),
+    });
+    if (!res.ok) return;
+    const updated = await res.json();
+    setPaths((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    // Don't leave the panels sitting on something that can no longer be listed.
+    if (value && id === selectedId) {
+      const next = live.find((p) => p.id !== id);
+      setSelectedId(next ? next.id : null);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-5xl px-6 py-8">
@@ -101,13 +125,20 @@ export default function App() {
           almost identically by name — "Kitchen Apron" and "Kitchen Apron variation" —
           so the split is by what they actually are: one listing, or one listing
           carrying several variants. Searching stays inside the row you type in. */}
-      {paths.length > 1 && (
+      <ArchivedPaths
+        paths={archived}
+        selectedId={selectedId}
+        onSelect={setSelectedId}
+        onRestore={(id) => setArchived(id, false)}
+      />
+
+      {live.length > 1 && (
         <div className="mb-4">
           {/* Before "which path", the question is "what am I listing today". This row
               answers that: pick a product and every path that makes it up is there,
               largest first, with the arithmetic that says whether they add up to all
               of it. */}
-          <ProductPicker paths={paths} selectedId={selectedId} onSelect={setSelectedId} />
+          <ProductPicker paths={live} selectedId={selectedId} onSelect={setSelectedId} />
           {singlePaths.length > 0 && (
             <PathPicker
               label="Single product"
@@ -135,10 +166,39 @@ export default function App() {
         <div className="grid gap-5 lg:grid-cols-[1fr_20rem]">
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <h2 className="text-sm font-semibold">{selected.name}</h2>
-              <p className="mt-1 text-xs text-slate-500">
-                {selected.vertical} · {selected.brand} · {selected.variants.length} variant(s)
-              </p>
+              <div className="flex items-start gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold">{selected.name}</h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {selected.vertical} · {selected.brand} · {selected.variants.length} variant(s)
+                  </p>
+                </div>
+                {/* Archiving is reversible and destroys nothing, so it asks for no
+                    confirmation — the Archived drawer above is one click away. */}
+                <button
+                  type="button"
+                  onClick={() => setArchived(selected.id, !selected.archived)}
+                  className="ml-auto shrink-0 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                  title={
+                    selected.archived
+                      ? 'Back in stock — put this path back in the pickers'
+                      : 'Out of stock — shelve this path without deleting anything'
+                  }
+                >
+                  {selected.archived ? 'Restore' : 'Archive'}
+                </button>
+              </div>
+
+              {selected.archived && (
+                <p className="mt-3 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
+                  Archived as out of stock
+                  {selected.archivedAt
+                    ? ` on ${new Date(selected.archivedAt).toLocaleDateString()}`
+                    : ''}
+                  . The copy, the images and the SKU pattern are all still here — Restore
+                  puts it back in the pickers. Runs are refused while it is archived.
+                </p>
+              )}
             </div>
 
             <CopyPanel
@@ -149,12 +209,14 @@ export default function App() {
               }
             />
 
-            <RunPanel
-              path={selected}
-              running={running}
-              progress={progress}
-              onStarted={() => setRunning(true)}
-            />
+            {!selected.archived && (
+              <RunPanel
+                path={selected}
+                running={running}
+                progress={progress}
+                onStarted={() => setRunning(true)}
+              />
+            )}
           </div>
 
           <aside className="space-y-4">
