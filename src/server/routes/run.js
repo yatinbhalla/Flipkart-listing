@@ -23,7 +23,8 @@ import { MAX_BATCH, variantNeedsImage, archivedBlocker } from '../constants.js';
 import { describeListing, listingSkus, fitModelName } from '../format.js';
 import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.js';
 import { jitterPrice } from '../price.js';
-import { runMeeshoBatch, meeshoBlocker, meeshoVariantFronts } from './meesho.js';
+import { enqueue, listQueue, removeJob, clearQueue, drain } from '../queue.js';
+import { runMeesho, runMeeshoBatch, meeshoBlocker, meeshoVariantFronts } from './meesho.js';
 
 export { variantNeedsImage };
 
@@ -227,8 +228,114 @@ router.post('/', async (req, res) => {
     await run(req, res);
   } finally {
     clearActiveRun();
+    // The browser is free again, so whatever was queued while this ran goes now.
+    drain();
   }
 });
+
+// ─── Queue ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Collects what a route would have sent back, so a queued job can go through the
+ * very same run() the Run panel's button goes through.
+ *
+ * The alternative was splitting run() into a validate half and an execute half and
+ * calling them separately — two call paths through five hundred lines of checks
+ * that have each been earned by a listing that went out wrong. One path is worth
+ * more than a tidier signature.
+ */
+function collector() {
+  return {
+    code: 200,
+    error: null,
+    status(code) {
+      this.code = code;
+      return this;
+    },
+    json(payload) {
+      if (this.code >= 400) this.error = payload?.error || 'refused';
+      return this;
+    },
+  };
+}
+
+/** Run one queued job. Called by the queue, never by a route. */
+export async function runQueuedJob(job) {
+  setActiveRun({ queued: job.id, pathId: job.pathId });
+  broadcast({
+    type: 'event',
+    event: 'run-started',
+    pathId: job.pathId,
+    pathName: job.pathName,
+    queued: true,
+  });
+  broadcast({ type: 'info', text: `━━ From the queue: ${job.pathName} ━━` });
+  try {
+    const res = collector();
+    if (job.kind === 'meesho') await runMeesho({ body: job.body }, res);
+    else await run({ body: job.body }, res);
+    // A refusal means it never began, and a run that never began never says it
+    // finished — so the page would sit showing a run that is not happening, with
+    // its button stuck on Add to queue and no way back short of a reload. Every
+    // path out of here that announced a start has to announce an end, the
+    // unexpected throw included.
+    if (res.error) {
+      broadcast({ type: 'error', text: `${job.pathName}: ${res.error}` });
+      broadcast({ type: 'event', event: 'run-finished', done: [], failed: [] });
+    }
+  } catch (err) {
+    broadcast({ type: 'error', text: `${job.pathName}: ${err.message}` });
+    broadcast({ type: 'event', event: 'run-finished', done: [], failed: [] });
+  } finally {
+    clearActiveRun();
+  }
+}
+
+router.get('/queue', (_req, res) => res.json(listQueue()));
+
+/**
+ * POST /api/run/queue — hold a run until the browser is free.
+ *
+ * Body: { kind: 'run' | 'meesho', body: <the run request> }. The body is kept whole
+ * and checked again by run() when its turn comes, which is the check that counts —
+ * what happens here is only so an obviously impossible job is refused while the
+ * seller is still looking at the panel, rather than an hour later into an empty room.
+ */
+router.post('/queue', async (req, res) => {
+  const kind = req.body?.kind === 'meesho' ? 'meesho' : 'run';
+  const body = req.body?.body || {};
+  const path = await getPath(body.pathId);
+  if (!path) return res.status(404).json({ error: 'Path not found.' });
+  const shelved = archivedBlocker(path);
+  if (shelved) return res.status(400).json({ error: shelved });
+  const fronts = (Array.isArray(body.frontImages) ? body.frontImages : []).filter(Boolean);
+  if (!fronts.length) return res.status(400).json({ error: 'Select at least one Front View image.' });
+  const cycles = Math.min(Math.max(Number(body.repeat) || 1, 1), 99);
+  res.json(
+    enqueue({
+      kind,
+      body,
+      pathId: path.id,
+      pathName: path.name,
+      listings: fronts.length * cycles,
+      storefronts:
+        kind === 'meesho'
+          ? ['meesho']
+          : Array.isArray(body.partners) && body.partners.length
+            ? body.partners
+            : [body.partner || 'flipkart'],
+      sendToQc: kind === 'meesho' ? Boolean(body.submit) : Boolean(body.sendToQc),
+    }),
+  );
+});
+
+router.delete('/queue/:id', (req, res) => {
+  const gone = removeJob(req.params.id);
+  if (!gone) return res.status(404).json({ error: 'That run is not in the queue.' });
+  res.json(gone);
+});
+
+router.delete('/queue', (_req, res) => res.json({ removed: clearQueue() }));
 
 async function run(req, res) {
   const {

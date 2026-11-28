@@ -394,50 +394,52 @@ export default function RunPanel({ path, running, progress, onStarted }) {
     }
   }
 
-  async function start() {
+  /**
+   * What this run is, as the server takes it.
+   *
+   * Meesho on its own goes to its own endpoint; combined with anything else the main
+   * run orchestrates the order, so there is one run, one Stop button and one progress
+   * bar rather than the client stitching two runs together. Built here rather than
+   * inside start() because the queue sends the very same thing, an hour later.
+   */
+  function request() {
+    const variants = Object.fromEntries(
+      imageVariants.map((v) => [v.key, frontsFor(v.key).map((i) => i.path)]),
+    );
+    const common = {
+      pathId: path.id,
+      frontImages: fronts.map((f) => f.path),
+      repeat: cycles,
+      variantImages: variants,
+    };
+    return partner.length === 1 && partner[0] === 'meesho'
+      ? { kind: 'meesho', url: '/api/meesho/run', body: { ...common, submit: sendToQc } }
+      : { kind: 'run', url: '/api/run', body: { ...common, sendToQc, partners: partner } };
+  }
+
+  /**
+   * Start now, or hold until the browser is free.
+   *
+   * Queueing sends the identical body to a different endpoint, where it waits. The
+   * images are already on disk and referred to by path, so the selection the seller
+   * made an hour ago is the selection that runs — switching path in the meantime
+   * changes nothing about what is queued.
+   */
+  async function start({ queued = false } = {}) {
     setBusy(true);
     setError('');
     try {
-      // Meesho on its own goes to its own endpoint; combined with anything else the
-      // main run orchestrates the order, so there is one run, one Stop button and
-      // one progress bar rather than the client stitching two runs together.
-      if (partner.length === 1 && partner[0] === 'meesho') {
-        const res = await fetch('/api/meesho/run', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pathId: path.id,
-            frontImages: fronts.map((f) => f.path),
-            repeat: cycles,
-            variantImages: Object.fromEntries(
-              imageVariants.map((v) => [v.key, frontsFor(v.key).map((i) => i.path)]),
-            ),
-            submit: sendToQc,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
-        onStarted();
-        return;
-      }
-
-      const res = await fetch('/api/run', {
+      const { kind, url, body } = request();
+      const res = await fetch(queued ? '/api/run/queue' : url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pathId: path.id,
-          frontImages: fronts.map((f) => f.path),
-          repeat: cycles,
-          variantImages: Object.fromEntries(
-            imageVariants.map((v) => [v.key, frontsFor(v.key).map((i) => i.path)]),
-          ),
-          sendToQc,
-          partners: partner,
-        }),
+        body: JSON.stringify(queued ? { kind, body } : body),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      onStarted();
+      // A queued job has not started, so the panel does not go into its running
+      // state — the seller is free to set up another one straight away.
+      if (!queued) onStarted();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -464,7 +466,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
             <button
               key={key}
               type="button"
-              disabled={busy || running || genBusy}
+              disabled={busy || genBusy}
               onClick={() => setMode(key)}
               className={`flex-1 rounded px-2 py-1 ${
                 mode === key ? 'bg-white font-medium shadow-sm' : 'text-slate-500'
@@ -496,7 +498,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                 min="1"
                 max={MAX_BATCH}
                 value={bulkCount}
-                disabled={genBusy || running}
+                disabled={genBusy}
                 onChange={(e) => {
                   const n = Math.min(Math.max(Number(e.target.value) || 1, 1), MAX_BATCH);
                   setBulkCount(n);
@@ -509,7 +511,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
               <button
                 type="button"
                 onClick={() => generateRun(genTargets)}
-                disabled={genBusy || running}
+                disabled={genBusy}
                 className="rounded bg-slate-900 px-3 py-1 text-xs font-medium text-white disabled:opacity-40"
               >
                 {genTargets.length > 1 ? `Generate for all ${genTargets.length}` : 'Generate'}
@@ -518,7 +520,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                 <button
                   type="button"
                   onClick={() => generateRun([parentRow])}
-                  disabled={genBusy || running}
+                  disabled={genBusy}
                   className="rounded border border-slate-300 px-3 py-1 text-xs font-medium disabled:opacity-40"
                 >
                   Generate for first only
@@ -577,7 +579,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                       min="1"
                       max={MAX_BATCH}
                       value={countOf(target.key)}
-                      disabled={genBusy || running}
+                      disabled={genBusy}
                       onChange={(e) => setCount(target.key, e.target.value)}
                       className="w-14 rounded border border-slate-300 px-2 py-1 text-xs"
                       title="How many to make for this listing"
@@ -585,7 +587,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                     <button
                       type="button"
                       onClick={() => generateRun([target])}
-                      disabled={genBusy || running || !chosen.length}
+                      disabled={genBusy || !chosen.length}
                       className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium disabled:opacity-40"
                     >
                       {busyHere
@@ -623,7 +625,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                         >
                           <input
                             type="checkbox"
-                            disabled={!have || genBusy || running}
+                            disabled={!have || genBusy}
                             checked={chosen.includes(slot)}
                             onChange={(e) =>
                               setRefSlots((cur) => {
@@ -723,7 +725,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                             <button
                               type="button"
                               onClick={() => regenerate(target, i)}
-                              disabled={genBusy || running}
+                              disabled={genBusy}
                               className="text-[11px] text-slate-500 underline disabled:opacity-40"
                             >
                               regenerate
@@ -760,7 +762,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
             type="file"
             multiple
             accept={IMAGE_ACCEPT}
-            disabled={busy || running}
+            disabled={busy}
             onChange={(e) => e.target.files.length && pickFronts(e.target.files)}
             className="text-xs file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1"
           />
@@ -805,7 +807,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                   type="file"
                   multiple
                   accept={IMAGE_ACCEPT}
-                  disabled={busy || running}
+                  disabled={busy}
                   onChange={(e) =>
                     e.target.files.length &&
                     upload([...e.target.files].slice(0, MAX_BATCH), (imgs) =>
@@ -879,7 +881,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                 type="checkbox"
                 checked={repeatOn}
                 onChange={(e) => setRepeatOn(e.target.checked)}
-                disabled={busy || running}
+                disabled={busy}
               />
               <span className="font-medium">Repeat this set</span>
             </label>
@@ -892,7 +894,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                   min="1"
                   max="99"
                   value={repeat}
-                  disabled={busy || running}
+                  disabled={busy}
                   onChange={(e) => setRepeat(e.target.value)}
                   className="w-16 rounded border border-slate-300 px-2 py-1 text-xs"
                 />
@@ -928,7 +930,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
           </div>
           <button
             onClick={runPreview}
-            disabled={busy || running || !copyReady}
+            disabled={busy || !copyReady}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium disabled:opacity-50"
           >
             Preview
@@ -987,7 +989,7 @@ export default function RunPanel({ path, running, progress, onStarted }) {
                       : [...chosen, id],
                   )
                 }
-                disabled={running || busy}
+                disabled={busy}
                 className={`rounded-lg border px-3 py-1.5 text-sm ${
                   at >= 0
                     ? 'border-fk-blue bg-fk-blue/10 font-semibold text-fk-ink'
@@ -1065,17 +1067,30 @@ export default function RunPanel({ path, running, progress, onStarted }) {
           </div>
         )}
 
+        {/* While a batch holds the browser this becomes Add to queue, which is the
+            whole point: the hour a run takes is an hour the next path can be set up
+            in, and the press that used to have to wait for the batch to end does
+            not. Outside a run it is the ordinary button and starts immediately. */}
         <button
-          onClick={start}
-          disabled={!ready || busy || running}
-          className="mt-4 w-full rounded-lg bg-fk-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-40"
+          onClick={() => start({ queued: running })}
+          disabled={!ready || busy}
+          className={`mt-4 w-full rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:opacity-40 ${
+            running ? 'bg-slate-700' : 'bg-fk-blue'
+          }`}
         >
           {running
-            ? 'Run in progress…'
+            ? `Add to queue${totalListings > 1 ? ` — ${totalListings} listings` : ''}${
+                sendToQc ? ', to QC' : ''
+              }`
             : `${sendToQc ? 'List and send to QC' : 'Create draft'}${
                 totalListings > 1 ? ` — ${totalListings} listings` : ''
               }${partner.length > 1 ? ` on ${partner.length} storefronts` : ''}`}
         </button>
+        {running && (
+          <p className="mt-1 text-center text-[11px] text-slate-500">
+            A run is in progress — this one starts when it finishes.
+          </p>
+        )}
 
         {/* Only while something is running. Closing the browser used to be the only
             way out of a batch started with the wrong image, which loses the signed-in

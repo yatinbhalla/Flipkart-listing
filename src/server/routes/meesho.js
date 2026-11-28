@@ -20,6 +20,7 @@ import { getMeeshoSession } from '../../browser/meesho/session.js';
 import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
 import { MAX_BATCH, archivedBlocker } from '../constants.js';
 import { jitterPrice } from '../price.js';
+import { drain } from '../queue.js';
 
 const router = express.Router();
 
@@ -241,11 +242,13 @@ router.post('/run', async (req, res) => {
     await runMeesho(req, res);
   } finally {
     clearActiveRun();
+    // The browser is free again — see the queue.
+    drain();
   }
 });
 
-/** The checks and the run behind POST /api/meesho/run. */
-async function runMeesho(req, res) {
+/** The checks and the run behind POST /api/meesho/run, and behind a queued job. */
+export async function runMeesho(req, res) {
   const { pathId, frontImages = [], variantImages = {}, repeat = 1, submit = false } = req.body || {};
   const path = await getPath(pathId);
   if (!path) return res.status(404).json({ error: 'Path not found.' });

@@ -8,12 +8,14 @@ import SavedImagesBadge from './components/SavedImagesBadge.jsx';
 import PathPicker from './components/PathPicker.jsx';
 import ProductPicker from './components/ProductPicker.jsx';
 import ArchivedPaths from './components/ArchivedPaths.jsx';
+import QueuePanel from './components/QueuePanel.jsx';
 
 export default function App() {
   const { lines, events, clear } = useWebSocket();
   const [paths, setPaths] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [running, setRunning] = useState(false);
+  const [queue, setQueue] = useState([]);
   const [progress, setProgress] = useState({ total: 0, completed: 0, ok: 0, failed: 0 });
 
   useEffect(() => { refresh(); }, []);
@@ -34,6 +36,17 @@ export default function App() {
   useEffect(() => {
     if (events['run-finished']) setRunning(false);
   }, [events['run-finished']]);
+
+  // A queued run starts on the server's own initiative, so the page is told rather
+  // than knowing: without this the panel would offer a Create draft button during a
+  // run nobody here started, and the 409 would be the first anyone heard of it.
+  useEffect(() => {
+    if (events['run-started']) setRunning(true);
+  }, [events['run-started']]);
+
+  useEffect(() => {
+    if (events.queue) setQueue(events.queue.jobs);
+  }, [events.queue]);
 
   useEffect(() => {
     const start = events['batch-start'];
@@ -56,6 +69,11 @@ export default function App() {
     const res = await fetch('/api/paths');
     const data = await res.json();
     setPaths(data);
+    // The queue is the server's, so a reloaded page picks up what is already in it.
+    fetch('/api/run/queue')
+      .then((r) => r.json())
+      .then((jobs) => setQueue(Array.isArray(jobs) ? jobs : []))
+      .catch(() => {});
     // Functional update, because refresh runs from a listener whose closure holds
     // whatever selectedId was when it was registered. Reading the state variable
     // here would see `null` forever and reset the seller's choice to the first
@@ -220,6 +238,12 @@ export default function App() {
           </div>
 
           <aside className="space-y-4">
+            <QueuePanel
+              jobs={queue}
+              onRemove={(id) =>
+                fetch(`/api/run/queue/${id}`, { method: 'DELETE' }).catch(() => {})
+              }
+            />
             <SharedImages
               path={selected}
               onSaved={(updated) =>
