@@ -29,12 +29,58 @@ setAiRecovery(recoverClick, (text) => broadcast({ type: 'info', text }));
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 export function broadcast(message) {
+  track(message);
   const payload = JSON.stringify(message);
   wss.clients.forEach((client) => {
     if (client.readyState === 1) client.send(payload);
   });
   keepLog(message);
 }
+
+/**
+ * How far the run that is going has got.
+ *
+ * Kept here, off the event stream, because the stream only tells you what happened
+ * while you were listening. A page loaded in the middle of a run has heard none of
+ * it: it came up with no run in progress, offered a Create draft button that the
+ * server would refuse, and showed no progress and no Stop — for an hour, on a run
+ * that was listing the whole time. Refreshing is the most ordinary thing anyone does.
+ *
+ * Reduced from the same events the page reduces, so there is one definition of what
+ * the numbers mean, and both the Flipkart loop and the Meesho one feed it without
+ * either knowing it exists.
+ */
+let runLabel = '';
+let progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+
+function track(message) {
+  if (message?.type !== 'event') return;
+  switch (message.event) {
+    case 'run-started':
+      runLabel = message.pathName || '';
+      progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+      break;
+    case 'batch-start':
+      progress = { total: message.total || 0, completed: 0, ok: 0, failed: 0 };
+      break;
+    case 'item-done':
+      progress = {
+        ...progress,
+        completed: progress.completed + 1,
+        ok: progress.ok + (message.ok ? 1 : 0),
+        failed: progress.failed + (message.ok ? 0 : 1),
+      };
+      break;
+    case 'run-finished':
+      runLabel = '';
+      progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+      break;
+    default:
+  }
+}
+
+/** Whether a run is going, which path it is, and how far in — for a page just loaded. */
+export const runStatus = () => ({ running: Boolean(activeRun), pathName: runLabel, ...progress });
 
 /**
  * Every message the UI sees, also written to data/runs/log-<date>.txt.
@@ -54,7 +100,12 @@ function keepLog(message) {
     .catch(() => {});
 }
 
-wss.on('connection', () => broadcast({ type: 'info', text: 'Connected to ListOnce.' }));
+wss.on('connection', (ws) => {
+  // To this socket alone: the other tabs have been connected all along and do not
+  // need telling, and the state is what the new one is missing, not what happened.
+  ws.send(JSON.stringify({ type: 'info', text: 'Connected to ListOnce.' }));
+  ws.send(JSON.stringify({ type: 'event', event: 'run-state', ...runStatus() }));
+});
 
 // Only one Playwright run at a time — two runs would fight over the same browser
 // profile and the same half-built form.

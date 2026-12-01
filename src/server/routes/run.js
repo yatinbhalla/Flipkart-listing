@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import crypto from 'crypto';
 import {
   broadcast,
+  runStatus,
   getActiveRun,
   setActiveRun,
   clearActiveRun,
@@ -262,13 +263,6 @@ function collector() {
 /** Run one queued job. Called by the queue, never by a route. */
 export async function runQueuedJob(job) {
   setActiveRun({ queued: job.id, pathId: job.pathId });
-  broadcast({
-    type: 'event',
-    event: 'run-started',
-    pathId: job.pathId,
-    pathName: job.pathName,
-    queued: true,
-  });
   broadcast({ type: 'info', text: `━━ From the queue: ${job.pathName} ━━` });
   try {
     const res = collector();
@@ -290,6 +284,15 @@ export async function runQueuedJob(job) {
     clearActiveRun();
   }
 }
+
+/**
+ * GET /api/run/status — is a run going, and how far in.
+ *
+ * The socket says the same thing the moment a page connects, which is what fixes a
+ * refresh. This is here because a page may ask before its socket is up, and because
+ * it makes the state something you can look at rather than infer.
+ */
+router.get('/status', (_req, res) => res.json(runStatus()));
 
 router.get('/queue', (_req, res) => res.json(listQueue()));
 
@@ -524,6 +527,10 @@ async function run(req, res) {
     return res.status(400).json({ error: `Could not read the images: ${err.message}` });
   }
 
+  // Said once here rather than by whoever asked for the run, so every page learns
+  // it — the tab that pressed the button, a second tab, and a tab that loads an
+  // hour later and asks for the state on connect.
+  broadcast({ type: 'event', event: 'run-started', pathId, pathName: path.name });
   res.json({ started: true, total: fronts.length, images: selected.length, cycles });
 
   const log = (text) => broadcast({ type: 'info', text });

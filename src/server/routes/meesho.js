@@ -270,6 +270,7 @@ export async function runMeesho(req, res) {
   const lined = meeshoVariantFronts(path, variantImages, cycles, fronts.length);
   if (lined.error) return res.status(400).json({ error: lined.error });
 
+  broadcast({ type: 'event', event: 'run-started', pathId, pathName: path.name });
   res.json({ started: true });
   const log = (text) => broadcast({ type: 'info', text });
   try {

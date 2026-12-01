@@ -16,6 +16,10 @@ export default function App() {
   const [selectedId, setSelectedId] = useState(null);
   const [running, setRunning] = useState(false);
   const [queue, setQueue] = useState([]);
+  // Which path the run in progress belongs to. Worth a line of its own after a
+  // refresh, when the page has no idea what it walked in on and the selected path
+  // is usually not the one listing.
+  const [runningPath, setRunningPath] = useState('');
   const [progress, setProgress] = useState({ total: 0, completed: 0, ok: 0, failed: 0 });
 
   useEffect(() => { refresh(); }, []);
@@ -34,14 +38,42 @@ export default function App() {
   // The server announces run-finished over the socket so the button re-enables
   // even if the run ended in an error.
   useEffect(() => {
-    if (events['run-finished']) setRunning(false);
+    if (!events['run-finished']) return;
+    setRunning(false);
+    setRunningPath('');
   }, [events['run-finished']]);
+
+  /**
+   * What the server says is going on, sent the moment the socket connects.
+   *
+   * This is what a refresh needs. The page used to come up believing nothing was
+   * running, because running was only ever learnt from events as they happened and
+   * a reload hears none of the ones before it — so a batch could be an hour into
+   * listing with the page offering a Create draft button the server would refuse,
+   * no progress and no way to stop. It fixes a second tab for the same reason.
+   */
+  useEffect(() => {
+    const state = events['run-state'];
+    if (!state) return;
+    setRunning(state.running);
+    setRunningPath(state.running ? state.pathName || '' : '');
+    if (state.total > 0) {
+      setProgress({
+        total: state.total,
+        completed: state.completed,
+        ok: state.ok,
+        failed: state.failed,
+      });
+    }
+  }, [events['run-state']]);
 
   // A queued run starts on the server's own initiative, so the page is told rather
   // than knowing: without this the panel would offer a Create draft button during a
   // run nobody here started, and the 409 would be the first anyone heard of it.
   useEffect(() => {
-    if (events['run-started']) setRunning(true);
+    if (!events['run-started']) return;
+    setRunning(true);
+    setRunningPath(events['run-started'].pathName || '');
   }, [events['run-started']]);
 
   useEffect(() => {
@@ -73,6 +105,23 @@ export default function App() {
     fetch('/api/run/queue')
       .then((r) => r.json())
       .then((jobs) => setQueue(Array.isArray(jobs) ? jobs : []))
+      .catch(() => {});
+    // Belt and braces with the socket's run-state: this answers even if the socket
+    // has not come up yet, and re-checks whenever the window is focused again.
+    fetch('/api/run/status')
+      .then((r) => r.json())
+      .then((state) => {
+        setRunning(Boolean(state.running));
+        setRunningPath(state.running ? state.pathName || '' : '');
+        if (state.total > 0) {
+          setProgress({
+            total: state.total,
+            completed: state.completed,
+            ok: state.ok,
+            failed: state.failed,
+          });
+        }
+      })
       .catch(() => {});
     // Functional update, because refresh runs from a listener whose closure holds
     // whatever selectedId was when it was registered. Reading the state variable
@@ -231,6 +280,7 @@ export default function App() {
               <RunPanel
                 path={selected}
                 running={running}
+                runningPath={runningPath}
                 progress={progress}
                 onStarted={() => setRunning(true)}
               />

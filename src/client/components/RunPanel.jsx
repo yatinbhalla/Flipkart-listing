@@ -22,7 +22,7 @@ const REF_SLOTS = [
 ];
 
 
-export default function RunPanel({ path, running, progress, onStarted }) {
+export default function RunPanel({ path, running, runningPath, progress, onStarted }) {
   const [uploaded, setFronts] = useState([]);      // [{ path, name, width, height, upscaled }]
   const [variantImages, setVariantImages] = useState({});
   const [preview, setPreview] = useState(null);
@@ -1047,6 +1047,15 @@ export default function RunPanel({ path, running, progress, onStarted }) {
           <p className="mt-3 text-xs text-amber-700">Upload the four reused images before running.</p>
         )}
         {error && <p className="mt-3 text-xs text-rose-600">{error}</p>}
+
+        {/* Which path is listing, when it is not the one on screen. After a refresh
+            the page has just been told a run is going and nothing else, and the
+            selected path is whichever one the picker defaulted to. */}
+        {running && runningPath && runningPath !== path.name && (
+          <p className="mt-3 rounded border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] text-slate-600">
+            Listing now: <span className="font-medium">{runningPath}</span>
+          </p>
+        )}
 
         {running && progress?.total > 0 && (
           <div className="mt-3">
