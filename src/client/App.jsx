@@ -9,6 +9,7 @@ import PathPicker from './components/PathPicker.jsx';
 import ProductPicker from './components/ProductPicker.jsx';
 import ArchivedPaths from './components/ArchivedPaths.jsx';
 import QueuePanel from './components/QueuePanel.jsx';
+import RunReport from './components/RunReport.jsx';
 
 export default function App() {
   const { lines, events, clear } = useWebSocket();
@@ -20,6 +21,9 @@ export default function App() {
   // refresh, when the page has no idea what it walked in on and the selected path
   // is usually not the one listing.
   const [runningPath, setRunningPath] = useState('');
+  // The finished run's result, per storefront. Outlives the run on purpose: the
+  // question it answers is asked once the hour is over.
+  const [lastRun, setLastRun] = useState(null);
   const [progress, setProgress] = useState({ total: 0, completed: 0, ok: 0, failed: 0 });
 
   useEffect(() => { refresh(); }, []);
@@ -38,9 +42,13 @@ export default function App() {
   // The server announces run-finished over the socket so the button re-enables
   // even if the run ended in an error.
   useEffect(() => {
-    if (!events['run-finished']) return;
+    const end = events['run-finished'];
+    if (!end) return;
     setRunning(false);
     setRunningPath('');
+    if (end.report?.length) {
+      setLastRun({ at: new Date().toISOString(), pathName: end.pathName || '', report: end.report });
+    }
   }, [events['run-finished']]);
 
   /**
@@ -57,6 +65,7 @@ export default function App() {
     if (!state) return;
     setRunning(state.running);
     setRunningPath(state.running ? state.pathName || '' : '');
+    if (state.lastRun?.report?.length) setLastRun(state.lastRun);
     if (state.total > 0) {
       setProgress({
         total: state.total,
@@ -74,6 +83,9 @@ export default function App() {
     if (!events['run-started']) return;
     setRunning(true);
     setRunningPath(events['run-started'].pathName || '');
+    // The run that is starting will write its own report; the old one would only be
+    // read as this one's.
+    setLastRun(null);
   }, [events['run-started']]);
 
   useEffect(() => {
@@ -113,6 +125,7 @@ export default function App() {
       .then((state) => {
         setRunning(Boolean(state.running));
         setRunningPath(state.running ? state.pathName || '' : '');
+        if (state.lastRun?.report?.length) setLastRun(state.lastRun);
         if (state.total > 0) {
           setProgress({
             total: state.total,
@@ -288,6 +301,7 @@ export default function App() {
           </div>
 
           <aside className="space-y-4">
+            <RunReport run={lastRun} onDismiss={() => setLastRun(null)} />
             <QueuePanel
               jobs={queue}
               onRemove={(id) =>

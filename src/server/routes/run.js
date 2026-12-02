@@ -275,11 +275,11 @@ export async function runQueuedJob(job) {
     // unexpected throw included.
     if (res.error) {
       broadcast({ type: 'error', text: `${job.pathName}: ${res.error}` });
-      broadcast({ type: 'event', event: 'run-finished', done: [], failed: [] });
+      broadcast({ type: 'event', event: 'run-finished', pathName: job.pathName, done: [], failed: [], report: [] });
     }
   } catch (err) {
     broadcast({ type: 'error', text: `${job.pathName}: ${err.message}` });
-    broadcast({ type: 'event', event: 'run-finished', done: [], failed: [] });
+    broadcast({ type: 'event', event: 'run-finished', pathName: job.pathName, done: [], failed: [], report: [] });
   } finally {
     clearActiveRun();
   }
@@ -539,6 +539,17 @@ async function run(req, res) {
   const failed = [];
   // Everything listed across every storefront, for the finishing event.
   const allDone = [];
+  /**
+   * One entry per storefront, kept as each finishes.
+   *
+   * `done` and `failed` are emptied at the top of every storefront's turn, so by the
+   * time the run ends they hold the last storefront and nothing else — which is all
+   * the finishing event used to carry. List on Flipkart and Shopsy and the report
+   * was Shopsy's, with Flipkart's thirty listings nowhere, as though they had not
+   * happened. Each storefront's result is copied out here before the next one
+   * clears the counters.
+   */
+  const report = [];
 
   try {
     const shared = await resolveShared(pathId, sharedOverrides);
@@ -567,10 +578,17 @@ async function run(req, res) {
       if (storefronts.length > 1) log(`━━ ${storefront.toUpperCase()} ━━`);
 
       if (storefront === 'meesho') {
-        const listed = await runMeeshoBatch({
+        const { listed, errors } = await runMeeshoBatch({
           path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log,
         });
         allDone.push(...listed);
+        report.push({
+          storefront,
+          listed: listed.length,
+          failed: errors.length,
+          items: listed,
+          errors,
+        });
         continue;
       }
 
@@ -717,11 +735,27 @@ async function run(req, res) {
             }`,
       });
       allDone.push(...done.map((d) => d.text));
+      report.push({
+        storefront,
+        listed: done.length,
+        failed: failed.length,
+        items: done.map((d) => d.text),
+        errors: failed.map((f) => `listing ${f.index + 1}: ${f.error}`),
+      });
     }
   } catch (err) {
     fail(err.message);
   } finally {
-    broadcast({ type: 'event', event: 'run-finished', done: allDone, failed });
+    // The report is what the page shows afterwards, so it goes out even when the run
+    // threw part-way: the storefronts that did finish still listed what they listed.
+    broadcast({
+      type: 'event',
+      event: 'run-finished',
+      pathName: path.name,
+      done: allDone,
+      failed,
+      report,
+    });
   }
 }
 

@@ -52,6 +52,16 @@ export function broadcast(message) {
  */
 let runLabel = '';
 let progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+/**
+ * The last run's result, per storefront, kept after it ends.
+ *
+ * The progress a run reports is per storefront — each one broadcasts its own
+ * batch-start and counts from one again — so when the run is over the live numbers
+ * describe whichever storefront went last. Held here so the finished report outlives
+ * the run, and so a page that loads afterwards still sees it rather than an empty
+ * panel where thirty listings should be.
+ */
+let lastRun = null;
 
 function track(message) {
   if (message?.type !== 'event') return;
@@ -72,6 +82,11 @@ function track(message) {
       };
       break;
     case 'run-finished':
+      lastRun = {
+        at: new Date().toISOString(),
+        pathName: message.pathName || runLabel,
+        report: Array.isArray(message.report) ? message.report : [],
+      };
       runLabel = '';
       progress = { total: 0, completed: 0, ok: 0, failed: 0 };
       break;
@@ -80,7 +95,12 @@ function track(message) {
 }
 
 /** Whether a run is going, which path it is, and how far in — for a page just loaded. */
-export const runStatus = () => ({ running: Boolean(activeRun), pathName: runLabel, ...progress });
+export const runStatus = () => ({
+  running: Boolean(activeRun),
+  pathName: runLabel,
+  ...progress,
+  lastRun,
+});
 
 /**
  * Every message the UI sees, also written to data/runs/log-<date>.txt.

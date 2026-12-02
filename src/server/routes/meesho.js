@@ -142,6 +142,10 @@ export function meeshoBlocker(path) {
  */
 export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {}, submit, log }) {
   const done = [];
+  // Kept so the run's finishing report can say what went wrong here, the same way
+  // it does for Flipkart — a storefront that lists nothing is worth more than a
+  // zero in a column.
+  const errors = [];
   const extras = {};
   for (const v of path.variants) {
     extras[v.key] = await reusedImages(pathId, v === path.variants[0] ? null : v.key);
@@ -202,6 +206,7 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
           log(`${label} ${result.submitted ? 'submitted' : 'filled (not submitted)'}: ${sku}`);
           done.push(sku);
         } else {
+          errors.push(result.problems.join('; '));
           broadcast({ type: 'error', text: `${label} refused: ${result.problems.join('; ')}` });
         }
         broadcast({ type: 'event', event: 'item-done', index: i, ok: result.ok, sku });
@@ -217,6 +222,7 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
         }
         // One bad listing does not end the batch — the rest of the images are still
         // worth listing, and the SKU it burned is already recorded either way.
+        errors.push(err.message);
         broadcast({ type: 'error', text: `${label} failed: ${err.message}` });
         broadcast({ type: 'event', event: 'item-done', index: i, ok: false, sku });
       }
@@ -229,7 +235,7 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
         : 'Meesho: nothing was listed.',
     });
   }
-  return done;
+  return { listed: done, errors };
 }
 
 // ─── POST /api/meesho/run — Meesho on its own ─────────────────────────────────
