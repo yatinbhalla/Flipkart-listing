@@ -16,6 +16,8 @@ import { setAiRecovery } from '../browser/form.js';
 import { recoverClick } from '../ai/recover.js';
 import { listSkus, listPaths, savePath } from './store.js';
 import { seedPath } from './seed.js';
+import { keepAwake, releaseAll } from '../host/awake.js';
+import { watchForSleep } from '../host/sleep.js';
 
 const app = express();
 const server = createServer(app);
@@ -130,14 +132,26 @@ wss.on('connection', (ws) => {
 // Only one Playwright run at a time — two runs would fight over the same browser
 // profile and the same half-built form.
 let activeRun = null;
+
+// Held for exactly as long as a run is. Clicking through a form with Playwright is
+// not activity as far as Windows is concerned — no mouse, no keyboard — so the
+// machine slept under two overnight batches and took three hours off one night and
+// six the next. Asking it to stay up costs nothing and is undone the moment the run
+// ends; see src/host/awake.js for what it cannot promise.
+let releaseAwake = null;
+
 export const getActiveRun = () => activeRun;
 export const setActiveRun = (v) => {
   activeRun = v;
   stopRequested = false; // a fresh run never inherits the last one's stop
+  releaseAwake?.();
+  releaseAwake = keepAwake((text) => broadcast({ type: 'info', text }));
 };
 export const clearActiveRun = () => {
   activeRun = null;
   stopRequested = false;
+  releaseAwake?.();
+  releaseAwake = null;
 };
 
 /**
@@ -229,6 +243,19 @@ function onListenError(err) {
 
 server.on('error', onListenError);
 wss.on('error', onListenError);
+
+// From boot, not from the first run: a run needs to know whether the machine was
+// away, and the only way to know that is to have been watching the clock already.
+watchForSleep();
+process.on('exit', () => releaseAll());
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  // Exiting explicitly: attaching a listener to SIGINT replaces Node's own, and a
+  // server that no longer answers Ctrl+C would be a poor trade for a wake lock.
+  process.on(signal, () => {
+    releaseAll();
+    process.exit(0);
+  });
+}
 
 bootstrap()
   .catch((err) => console.error('Bootstrap failed:', err.message))

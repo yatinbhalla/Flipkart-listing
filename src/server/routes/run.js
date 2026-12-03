@@ -25,6 +25,8 @@ import { describeListing, listingSkus, fitModelName } from '../format.js';
 import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.js';
 import { jitterPrice } from '../price.js';
 import { enqueue, listQueue, removeJob, clearQueue, drain } from '../queue.js';
+import { interruptionReason, waitForNetwork } from '../../host/outage.js';
+import { sleepMark, sleptSince } from '../../host/sleep.js';
 import { runMeesho, runMeeshoBatch, meeshoBlocker, meeshoVariantFronts } from './meesho.js';
 
 export { variantNeedsImage };
@@ -594,12 +596,18 @@ async function run(req, res) {
 
       done.length = 0;
       failed.length = 0;
-      const { page } = await getSession(log);
+      let { page } = await getSession(log, { stop: throwIfStopped });
       broadcast({ type: 'event', event: 'batch-start', total: fronts.length });
+
+    // How many second chances each listing has had. Only the environment earns one.
+    const retried = new Map();
 
     for (let i = 0; i < fronts.length; i++) {
       const front = fronts[i];
       const label = `listing ${i + 1}/${fronts.length}`;
+      // Taken before the work, read in the catch: it is the only way to tell a
+      // listing that failed from one that was interrupted by a sleeping machine.
+      const mark = sleepMark();
 
       try {
         // Between listings: the cheapest place to stop, since nothing is half-built.
@@ -630,7 +638,10 @@ async function run(req, res) {
         // under the same vertical name. Nothing is uploaded until after this, so going
         // back and choosing again costs half a minute — failing cost the listing.
         for (let attempt = 1; ; attempt++) {
-          await L.selectVertical(page, wantedVertical, log, { partner: storefront });
+          await L.selectVertical(page, wantedVertical, log, {
+            partner: storefront,
+            stop: throwIfStopped,
+          });
           throwIfStopped();
           await L.selectBrand(page, path.brand, log);
           try {
@@ -717,6 +728,38 @@ async function run(req, res) {
           });
           break;
         }
+        // Was it this listing that was wrong, or the machine it was running on?
+        //
+        // Two overnight batches have been interrupted by the house: the machine
+        // slept for three hours mid-navigation one night and six the next, and the
+        // listing that was in flight each time died on a form whose dropdowns had
+        // emptied underneath it — "Available: / / / /" with every option blank.
+        // Nothing was wrong with the listing. Nobody was awake to re-run it.
+        const why = interruptionReason(err, sleptSince(mark));
+        const used = retried.get(i) || 0;
+
+        if (why && used < 2) {
+          log(
+            `⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — ` +
+              `the part-built draft is left behind, delete it in the browser if it is not wanted.`,
+          );
+          try {
+            await waitForNetwork({ log, stop: throwIfStopped });
+            // The browser may have died with the machine. getSession relaunches it
+            // when the handle is stale and signs back in when the session expired.
+            ({ page } = await getSession(log, { stop: throwIfStopped }));
+            retried.set(i, used + 1);
+            i -= 1;
+            continue;
+          } catch (again) {
+            if (again instanceof RunStopped) {
+              broadcast({ type: 'event', event: 'item-done', index: i, ok: false, error: 'stopped' });
+              break;
+            }
+            log(`The browser would not come back: ${again.message}`);
+          }
+        }
+
         // One bad listing should not abandon the other 49.
         failed.push({ index: i, error: err.message });
         fail(`${label} failed: ${err.message}`);

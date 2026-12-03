@@ -1,6 +1,7 @@
 import { chromium } from 'playwright';
 import path from 'path';
 import fs from 'fs/promises';
+import { pageIsBlank, waitForNetwork } from '../../host/outage.js';
 
 /**
  * The Meesho supplier panel, signed in and ready.
@@ -82,9 +83,18 @@ async function attemptLogin(page, log) {
   // One form, both fields visible at once — no Continue step to negotiate. Named
   // fields rather than "the first text input", which on this page would be right
   // by luck and on the next redesign wrong by silence.
+  //
+  // Waited for, not sampled. Asking whether the field was visible the moment the
+  // navigation returned is why every run in the logs printed "Could not find the
+  // login form" within the same second and handed the seller a password prompt:
+  // the panel simply had not painted yet.
   const emailField = page.locator('input[name="emailOrPhone"]').first();
-  if (!(await emailField.isVisible().catch(() => false))) {
-    log('Could not find the login form — finish signing in manually.');
+  const formIsUp = await emailField
+    .waitFor({ state: 'visible', timeout: 45_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (!formIsUp) {
+    log('The login form never appeared — finish signing in manually.');
     return false;
   }
   await emailField.fill(email).catch(() => {});
@@ -95,7 +105,15 @@ async function attemptLogin(page, log) {
   log('Submitted the login form.');
 
   await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-  return isLoggedIn(page);
+
+  // Polled, because the panel's own boot takes longer than one networkidle on a
+  // slow line, and a login that worked should not be reported as one that failed.
+  const until = Date.now() + 60_000;
+  for (;;) {
+    if (await isLoggedIn(page)) return true;
+    if (Date.now() > until) return false;
+    await page.waitForTimeout(3000);
+  }
 }
 
 export async function getMeeshoSession(log = console.log) {
@@ -131,8 +149,21 @@ export async function getMeeshoSession(log = console.log) {
   });
 
   const page = _context.pages()[0] || (await _context.newPage());
-  await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded' }).catch(() => {});
-  await page.waitForTimeout(6000);
+
+  // Three goes at loading it. A panel that never arrived looks exactly like a
+  // signed-out one, and acting on that costs a manual login at best and a whole
+  // overnight run at worst.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let failure = null;
+    await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded' }).catch((err) => {
+      failure = err;
+    });
+    await page.waitForTimeout(6000);
+    if (!failure && !(await pageIsBlank(page))) break;
+    if (attempt === 3) break;
+    log('The supplier panel would not load — waiting for the connection.');
+    await waitForNetwork({ log });
+  }
 
   if (await isLoggedIn(page)) {
     log('✓ Already signed in to Meesho (profile restored).');

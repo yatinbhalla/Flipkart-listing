@@ -10,6 +10,7 @@ import * as F from './form.js';
 import * as V from './variants.js';
 import { fillTab } from './fill.js';
 import { adaptFieldMap } from '../server/partners.js';
+import { looksOffline, pageIsBlank, waitForNetwork } from '../host/outage.js';
 
 const ADD_LISTING_URL = 'https://seller.flipkart.com/index.html#dashboard/addListings/single';
 
@@ -92,32 +93,52 @@ function hasVerticalCards(page, timeout = 12000) {
     .catch(() => false);
 }
 
-export async function selectVertical(page, verticalLabel, log, { partner = 'flipkart' } = {}) {
+export async function selectVertical(page, verticalLabel, log, { partner = 'flipkart', stop } = {}) {
   log(`Opening the single-listing form…`);
-  await page.goto(ADD_LISTING_URL, { waitUntil: 'domcontentloaded' });
-  await page
-    .locator('text=/Select The Vertical/i')
-    .first()
-    .waitFor({ state: 'visible', timeout: 25000 })
-    .catch(() => {});
-
-  await F.dismissOverlays(page);
 
   // The target differs from the dashboard URL only by its hash, so Playwright
   // performs a same-document navigation and the SPA may not re-render the route.
-  // Wait for the vertical picker; force a hard reload if it never appears.
+  // Waiting for the picker is how we know the route actually arrived.
   const picker = page.locator('text=/Select The Vertical/i').first();
-  if (!(await picker.isVisible().catch(() => false))) {
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await picker.waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
-  }
-  await picker.waitFor({ state: 'visible', timeout: 45000 }).catch(() => {});
-  await F.dismissOverlays(page);
-  if (!(await picker.isVisible().catch(() => false))) {
-    throw new Error(
-      'The vertical picker never rendered. The browser is usually signed out when this ' +
-        'happens — check the Chromium window.',
-    );
+
+  // Four goes, with the connection waited for in between. A page that will not load
+  // is almost never a page that will never load: twice in two nights the Wi-Fi went
+  // with the electricity, and the one listing that was in flight died on a blank
+  // form while the thirty behind it still had all night to run.
+  for (let attempt = 1; ; attempt++) {
+    stop?.();
+    let failure = null;
+    // Always the URL, never reload() — after an outage the tab can be sitting on
+    // Chromium's own error page, and reloading that just loads the error again.
+    await page.goto(ADD_LISTING_URL, { waitUntil: 'domcontentloaded' }).catch((err) => {
+      failure = err;
+    });
+
+    if (!failure) {
+      await picker.waitFor({ state: 'visible', timeout: attempt === 1 ? 25000 : 45000 }).catch(() => {});
+      await F.dismissOverlays(page);
+      if (await picker.isVisible().catch(() => false)) break;
+    }
+
+    if (attempt >= 4) {
+      throw new Error(
+        failure && looksOffline(failure)
+          ? `The single-listing form could not be loaded — the connection is down (${
+              failure.message.split('\n')[0]
+            }).`
+          : 'The vertical picker never rendered. The browser is usually signed out when this ' +
+            'happens — check the Chromium window.',
+      );
+    }
+
+    const offline = (failure && looksOffline(failure)) || (await pageIsBlank(page));
+    if (offline) {
+      log(`The listing form came up blank (attempt ${attempt}/4) — checking the connection.`);
+      await waitForNetwork({ log, stop });
+    } else {
+      log(`The listing form did not render (attempt ${attempt}/4) — loading it again.`);
+      await page.waitForTimeout(3000);
+    }
   }
 
   // Before anything is searched for: the partner switch rewrites the vertical list

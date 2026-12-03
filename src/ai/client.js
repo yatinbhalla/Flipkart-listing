@@ -44,13 +44,20 @@ export async function callGeminiJSON(prompt, opts = {}) {
 
   for (const modelName of candidates) {
     try {
-      const model = client.getGenerativeModel({
-        model: modelName,
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: opts.temperature ?? 0.7,
+      const model = client.getGenerativeModel(
+        {
+          model: modelName,
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: opts.temperature ?? 0.7,
+          },
         },
-      });
+        // Bounded on purpose. The copy for a listing is written mid-batch, and with
+        // no timeout a socket orphaned by a Wi-Fi drop does not fail — it waits,
+        // and takes the rest of the night with it. Two minutes is many times what a
+        // flash model has ever needed here.
+        { timeout: 120_000 },
+      );
       const text = await callWithRetry(model, prompt);
       if (_workingModel !== modelName) {
         log(`✓ Using model: ${modelName}`);

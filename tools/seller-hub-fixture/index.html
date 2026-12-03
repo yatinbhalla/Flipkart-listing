@@ -1,0 +1,113 @@
+<!doctype html>
+<html>
+<head><title>Become an Online Seller in India | Flipkart Seller Hub</title></head>
+<body>
+<!--
+  A stand-in for seller.flipkart.com's signed-out page, built from what the real one
+  actually contains (read off the live page on 2026-12-04). It exists so the
+  auto-login can be driven end to end without signing the seller out of Seller Hub,
+  and it keeps every feature of the real page that the code has to cope with:
+
+   • The header Login button only REVEALS the panel. There is no separate login URL.
+   • Every button on the page is type="submit" — so that attribute discriminates
+     nothing, and neither does the text "Login", which the header owns.
+   • The panel's own action button starts as "Next", is DISABLED until the username
+     is typed, and is renamed once the password step opens.
+   • input[name="password"] is in the DOM from the start behind a display:none
+     wrapper — present but not visible.
+   • The Send Query contact form's "Full Name" box is a visible text input from the
+     first paint. It is what "the first visible text input" resolves to while the
+     panel is shut, which is how the old code came to type a seller's email into a
+     marketing enquiry form.
+   • The folder is not called anything with "login" in it: the signed-in check
+     rejects a URL containing /login, correctly, and a fixture served from
+     tools/login-fixture/ could therefore never look signed in.
+   • The header renders LATE. The real page took 26 seconds from goto to painted,
+     and the old code asked once, immediately, and gave up. The delay below is the
+     bug reproduced.
+-->
+<div id="shell"></div>
+
+<script>
+  // Everything the page was asked to do, so a test can assert on behaviour rather
+  // than on screenshots.
+  window.__events = [];
+  const note = (what) => window.__events.push(what);
+
+  // Set by the test through addInitScript, deliberately NOT by a query parameter:
+  // the signed-in check looks for "index.html#dashboard", and a ?query would sit
+  // between the two and make a successful login look like a failed one.
+  const HEADER_DELAY_MS = typeof window.__delay === 'number' ? window.__delay : 3000;
+
+  function render() {
+    document.getElementById('shell').innerHTML = `
+      <nav>
+        <a href="/sell-online">Sell Online</a>
+        <button type="submit" id="nav-login">Login</button>
+        <button type="submit" id="nav-start">Start Selling</button>
+      </nav>
+
+      <div id="panel" style="display:none">
+        <div id="panel-inner">
+          <form>
+            <div><input class="login" type="text" name="username"
+                        placeholder="Username or phone number or email"></div>
+            <div id="pass-wrap" style="display:none">
+              <input class="password" type="password" name="password" placeholder="Enter password">
+            </div>
+            <button type="submit" id="forgot">Forgot Password?</button>
+          </form>
+          <button type="submit" id="action" disabled>Next</button>
+          <button type="submit" id="register">Register for new account</button>
+        </div>
+      </div>
+
+      <section>
+        <h2>Become an Online Seller in India</h2>
+        <form>
+          <input type="text" name="fullName" placeholder="Enter Full Name">
+          <input type="text" name="contactInformation" placeholder="Enter Mobile Number / Email ID">
+          <input type="text" name="message" placeholder="Type Your Messsage">
+          <button type="submit">Send Query</button>
+        </form>
+      </section>`;
+
+    const panel = document.getElementById('panel');
+    const action = document.getElementById('action');
+    const user = document.querySelector('input[name="username"]');
+    const pass = document.querySelector('input[name="password"]');
+
+    document.getElementById('nav-login').onclick = () => {
+      note('panel-opened');
+      panel.style.display = 'block';
+    };
+    document.getElementById('forgot').onclick = () => note('FORGOT-PASSWORD-CLICKED');
+    document.getElementById('register').onclick = () => note('REGISTER-CLICKED');
+    document.getElementById('nav-start').onclick = () => note('START-SELLING-CLICKED');
+
+    // The real panel enables its button once the field has something in it.
+    user.addEventListener('input', () => {
+      action.disabled = !user.value;
+    });
+
+    action.onclick = () => {
+      if (document.getElementById('pass-wrap').style.display === 'none') {
+        note('username-submitted:' + user.value);
+        document.getElementById('pass-wrap').style.display = 'block';
+        action.textContent = 'Log in'; // renamed, to prove the text is no anchor
+        return;
+      }
+      note('password-submitted:' + (pass.value ? pass.value.length + ' chars' : 'empty'));
+      // What a successful sign-in looks like from outside: a dashboard route and the
+      // authenticated left nav, with none of the marketing copy left on the page.
+      document.title = 'Flipkart Seller Hub';
+      document.getElementById('shell').innerHTML =
+        '<a href="/index.html#dashboard/listings-management">Listings</a><p>Dashboard</p>';
+      location.hash = 'dashboard/home-page';
+    };
+  }
+
+  setTimeout(render, HEADER_DELAY_MS);
+</script>
+</body>
+</html>

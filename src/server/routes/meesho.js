@@ -21,6 +21,8 @@ import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
 import { MAX_BATCH, archivedBlocker } from '../constants.js';
 import { jitterPrice } from '../price.js';
 import { drain } from '../queue.js';
+import { interruptionReason, waitForNetwork } from '../../host/outage.js';
+import { sleepMark, sleptSince } from '../../host/sleep.js';
 
 const router = express.Router();
 
@@ -150,13 +152,19 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
   for (const v of path.variants) {
     extras[v.key] = await reusedImages(pathId, v === path.variants[0] ? null : v.key);
   }
-  const { page } = await getMeeshoSession(log);
+  let { page } = await getMeeshoSession(log);
   broadcast({ type: 'event', event: 'batch-start', total: fronts.length });
+
+  // Second chances, and only for the environment. Same reasoning as the Flipkart
+  // batch: a catalogue that broke because the machine slept has to be built again,
+  // while one Meesho refused has to be left alone.
+  const retried = new Map();
 
   {
     for (let i = 0; i < fronts.length; i++) {
       const label = `listing ${i + 1}/${fronts.length}`;
       let sku = null;
+      const mark = sleepMark();
       try {
         throwIfStopped();
         // A product per variant, each with its own SKU, price and front. Listing i
@@ -220,6 +228,26 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
           });
           break;
         }
+        // Was it this catalogue, or the machine it was running on?
+        const why = interruptionReason(err, sleptSince(mark));
+        const used = retried.get(i) || 0;
+        if (why && used < 2) {
+          log(`⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — the part-built catalogue is left behind.`);
+          try {
+            await waitForNetwork({ log, stop: throwIfStopped });
+            ({ page } = await getMeeshoSession(log));
+            retried.set(i, used + 1);
+            i -= 1;
+            continue;
+          } catch (again) {
+            if (again instanceof RunStopped) {
+              broadcast({ type: 'event', event: 'item-done', index: i, ok: false, sku });
+              break;
+            }
+            log(`The supplier panel would not come back: ${again.message}`);
+          }
+        }
+
         // One bad listing does not end the batch — the rest of the images are still
         // worth listing, and the SKU it burned is already recorded either way.
         errors.push(err.message);

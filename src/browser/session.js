@@ -1,6 +1,7 @@
 import { chromium } from 'playwright';
 import path from 'path';
 import fs from 'fs/promises';
+import { looksOffline, pageIsBlank, waitForNetwork } from '../host/outage.js';
 
 // WHY a persistent profile dir: cookies, localStorage and IndexedDB all come back
 // on the next launch, so you log into Seller Hub once by hand and every later run
@@ -10,65 +11,144 @@ const PROFILE_DIR = path.resolve('data/.browser-profile');
 const HUB_URL = 'https://seller.flipkart.com/index.html#dashboard/home-page';
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 
+// The signed-out marketing page is slow — 26 seconds from goto to rendered, in one
+// measured run — and the old code gave it no time at all: it asked whether a login
+// field was visible the instant the navigation returned, got "no", and told the
+// seller to sign in by hand. That happened on every single run in the logs. Waiting
+// is the whole fix.
+const FORM_WAIT_MS = 45_000;
+
 // Chromium allows only one instance per persistent profile dir, so cache the
 // context and reuse it for back-to-back runs.
 let _context = null;
 
 /**
+ * Open the login panel and hand back its username field.
+ *
+ * The panel is not a page of its own: seller.flipkart.com serves the marketing site
+ * with the form already in the DOM, hidden, and the header's Login button reveals
+ * it. Both fields are there from the start — `input[name="username"]` visible with
+ * the panel, `input[name="password"]` behind a display:none wrapper until the first
+ * step is accepted.
+ */
+async function openLoginPanel(page, log) {
+  const username = page.locator('input[name="username"]').first();
+  if (await username.isVisible().catch(() => false)) return username;
+
+  // Exact text, not :has-text. The page carries "Login", "Start Selling",
+  // "Register for new account" and nine other buttons, every one of them
+  // type="submit" — so a substring match or a type selector is no guide at all.
+  const loginBtn = page.locator('button:text-is("Login")').first();
+  await loginBtn.waitFor({ state: 'visible', timeout: FORM_WAIT_MS });
+  await loginBtn.click();
+  await username.waitFor({ state: 'visible', timeout: 30_000 });
+  log('Opened the Seller Hub login panel.');
+  return username;
+}
+
+/**
+ * Click the panel's own action button — the one under `fieldName`.
+ *
+ * Found by position rather than by what it says. Its label changes between the two
+ * steps ("Next" while it is asking for the username), every button on the page is a
+ * submit, and the header Login button answers to the same text search as the
+ * panel's. What does not change is that the button sits directly beneath the field
+ * it submits. Marked in the page and then clicked through Playwright, so it is a
+ * real click with real waiting rather than a scripted one.
+ */
+async function submitStep(page, fieldName, log) {
+  const label = await page
+    .evaluate((name) => {
+      const field = document.querySelector(`input[name="${name}"]`);
+      if (!field || !field.offsetParent) return null;
+      document
+        .querySelectorAll('[data-listonce-submit]')
+        .forEach((el) => el.removeAttribute('data-listonce-submit'));
+      const box = field.getBoundingClientRect();
+      const pick = [...document.querySelectorAll('button')]
+        .filter((b) => b.offsetParent && !b.disabled)
+        // Password reset and sign-up live in the same panel and are the two clicks
+        // there is no coming back from.
+        .filter((b) => !/forgot|register|sign ?up|otp/i.test(b.innerText || ''))
+        .map((b) => [b, b.getBoundingClientRect()])
+        .filter(
+          ([, r]) =>
+            r.top >= box.bottom - 8 && r.top - box.bottom < 240 && Math.abs(r.left - box.left) < 140,
+        )
+        .sort((a, b) => a[1].top - b[1].top)[0];
+      if (!pick) return null;
+      pick[0].setAttribute('data-listonce-submit', '1');
+      return (pick[0].innerText || 'submit').trim() || 'submit';
+    }, fieldName)
+    .catch(() => null);
+
+  if (!label) return false;
+  await page.locator('button[data-listonce-submit="1"]').first().click({ timeout: 15_000 });
+  log(`Submitted the login form (${label}).`);
+  return true;
+}
+
+/**
  * Fill the Seller Hub login form from the environment and submit.
  *
  * Credentials are read from process.env at call time and are never logged, echoed,
- * or persisted anywhere but the browser profile. Flipkart usually follows the
- * password step with an OTP to the registered phone, which cannot be automated —
- * so this is best-effort, and the caller falls back to waiting for the seller to
- * finish by hand.
+ * or persisted anywhere but the browser profile. Flipkart may follow the password
+ * step with an OTP to the registered phone, which cannot be automated — so this is
+ * best-effort, and the caller falls back to waiting for the seller to finish by
+ * hand. What it no longer does is hand over after one second without having tried.
  */
 async function attemptLogin(page, log) {
   const email = process.env.FLIPKART_EMAIL;
   const password = process.env.FLIPKART_PASSWORD;
   if (!email || !password) return false;
 
-  // Get to the login form — the marketing page gates it behind a Login button.
-  const loginBtn = page.locator('button:has-text("Login"), a:has-text("Login")').first();
-  if (await loginBtn.isVisible().catch(() => false)) {
-    await loginBtn.click().catch(() => {});
-    await page.waitForTimeout(4000);
-  }
-
-  const userField = page
-    .locator('input[type="text"]:visible, input[type="email"]:visible, input[type="tel"]:visible')
-    .first();
-  if (!(await userField.isVisible().catch(() => false))) {
-    log('Could not find the login form — finish signing in manually.');
+  let username;
+  try {
+    username = await openLoginPanel(page, log);
+  } catch {
+    log('The login form never appeared — finish signing in manually.');
     return false;
   }
-  await userField.fill(email).catch(() => {});
+
+  // By name. The old selector took "the first visible text input on the page",
+  // which on this page is the Send Query contact form's Full Name box whenever the
+  // panel happens to be shut — so a run could type the seller's email into a
+  // marketing enquiry and report that it could not log in.
+  await username.fill(email);
   log('Entered the registered email/phone.');
 
-  // Some variants ask for the password only after a Continue step.
-  const cont = page.locator('button:has-text("Continue"), button:has-text("Next")').first();
-  if (await cont.isVisible().catch(() => false)) {
-    await cont.click().catch(() => {});
-    await page.waitForTimeout(3000);
-  }
-
-  const passField = page.locator('input[type="password"]:visible').first();
-  if (await passField.isVisible().catch(() => false)) {
-    await passField.fill(password).catch(() => {});
-    const submit = page
-      .locator('button[type="submit"], button:has-text("Login"), button:has-text("Sign in")')
-      .first();
-    if (await submit.isVisible().catch(() => false)) {
-      await submit.click().catch(() => {});
-    }
-  } else {
-    log('No password field — Flipkart is asking for an OTP. Please complete it in the window.');
+  if (!(await submitStep(page, 'username', log))) {
+    log('The login panel offered no button to submit — finish signing in manually.');
     return false;
   }
 
-  await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
-  await page.waitForTimeout(3000);
-  return looksSignedIn(page);
+  const passField = page.locator('input[name="password"]').first();
+  const asksForPassword = await passField
+    .waitFor({ state: 'visible', timeout: 25_000 })
+    .then(() => true)
+    .catch(() => false);
+
+  if (!asksForPassword) {
+    log('No password step — Flipkart is asking for an OTP. Please complete it in the window.');
+    return false;
+  }
+
+  await passField.fill(password);
+  if (!(await submitStep(page, 'password', log))) {
+    log('Could not submit the password step — finish signing in manually.');
+    return false;
+  }
+
+  // Up to a minute and a half, polled. A flat three-second wait was the other half
+  // of the old bug: Seller Hub's post-login redirect and SPA boot together take
+  // longer than that on this connection, so a login that worked looked like one
+  // that had not.
+  const until = Date.now() + 90_000;
+  while (Date.now() < until) {
+    if (await looksSignedIn(page)) return true;
+    await page.waitForTimeout(3000);
+  }
+  return false;
 }
 
 /**
@@ -84,10 +164,31 @@ async function attemptLogin(page, log) {
  * route bounces to `/?referral_url=...`. So we ask for a dashboard route and check
  * we were allowed to stay on it, then confirm the authenticated left-nav rendered.
  */
-async function isLoggedIn(page) {
-  await page.goto(HUB_URL, { waitUntil: 'domcontentloaded' }).catch(() => {});
-  await page.waitForTimeout(4000);
-  return looksSignedIn(page);
+async function isLoggedIn(page, log = () => {}, stop) {
+  // Three goes, because the answer is worthless if the page did not load. Told
+  // "not signed in" by a dead connection, the caller goes on to demand a manual
+  // login — and that is a night's run lost to a two-minute outage.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let failure = null;
+    await page.goto(HUB_URL, { waitUntil: 'domcontentloaded' }).catch((err) => {
+      failure = err;
+    });
+    await page.waitForTimeout(4000);
+
+    if (!failure && !(await pageIsBlank(page))) return looksSignedIn(page);
+
+    if (attempt === 3) {
+      log('Seller Hub would not load. Treating the browser as signed out.');
+      return false;
+    }
+    if (failure && !looksOffline(failure)) {
+      log(`Seller Hub would not load (${failure.message.split('\n')[0]}) — trying again.`);
+      continue;
+    }
+    log('Seller Hub came up blank — the connection looks down.');
+    await waitForNetwork({ log, stop });
+  }
+  return false;
 }
 
 /**
@@ -123,11 +224,11 @@ async function looksSignedIn(page) {
 /**
  * Launch headed Chromium and make sure we are signed into Seller Hub.
  *
- * Login is deliberately manual-first: Flipkart sends an OTP to the registered
- * phone/email on new sessions, which cannot be automated. We open the page and
- * wait for the user to finish; after that the profile keeps the session alive.
+ * Login is attempted from .env first and left to the seller only when Flipkart asks
+ * for something that cannot be automated — an OTP or a captcha. After either, the
+ * profile keeps the session alive.
  */
-export async function getSession(log = console.log) {
+export async function getSession(log = console.log, { stop } = {}) {
   if (_context) {
     try {
       const page = _context.pages()[0] || (await _context.newPage());
@@ -166,7 +267,7 @@ export async function getSession(log = console.log) {
   const page = context.pages()[0] || (await context.newPage());
   log('Opening Flipkart Seller Hub…');
 
-  if (await isLoggedIn(page)) {
+  if (await isLoggedIn(page, log, stop)) {
     log('✓ Already signed in (session restored).');
     return { context, page };
   }
@@ -177,6 +278,8 @@ export async function getSession(log = console.log) {
       log('✓ Signed in automatically. The session is saved for future runs.');
       return { context, page };
     }
+  } else {
+    log('No FLIPKART_EMAIL / FLIPKART_PASSWORD in .env — nothing to sign in with.');
   }
 
   log('⚠ NOT SIGNED IN — log into Seller Hub in the Chromium window that just opened.');
@@ -198,6 +301,16 @@ export async function getSession(log = console.log) {
       'the session is saved after that.',
   );
 }
+
+/**
+ * The login steps on their own, for the fixture that stands in for the real page.
+ *
+ * Not the module's API — nothing else should reach in here. It exists because the
+ * only honest way to check this code is to drive it against a copy of Seller Hub's
+ * actual sign-in markup (tools/seller-hub-fixture), and signing the seller out to test
+ * the real one is not a reasonable price.
+ */
+export const _loginInternals = { openLoginPanel, submitStep, attemptLogin, looksSignedIn };
 
 export async function closeSession() {
   await _context?.close().catch(() => {});

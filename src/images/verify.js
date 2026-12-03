@@ -87,6 +87,9 @@ export async function verifyProduct({ references, reference, candidate, log = ()
 
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
+      // Bounded, like every other outbound call: a check that hangs would hold the
+      // run it was meant to reassure.
+      signal: AbortSignal.timeout(90_000),
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });

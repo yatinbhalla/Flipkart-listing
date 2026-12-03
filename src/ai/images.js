@@ -123,6 +123,11 @@ function modelsFor(provider) {
   return list;
 }
 
+// A request that never answers is worse than one that fails: with no timeout, a
+// socket left half-open by a Wi-Fi drop holds a whole overnight batch until
+// morning. Image work is slow and legitimately so, hence the generous ceiling.
+const CALL_TIMEOUT_MS = 180_000;
+
 // ─── Gemini ───────────────────────────────────────────────────────────────────
 async function gemini({ model, key, refs, prompt }) {
   // Gemini takes several inline parts; send every reference it was given.
@@ -130,6 +135,7 @@ async function gemini({ model, key, refs, prompt }) {
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
     {
       method: 'POST',
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json' },
       // Shape copied from the seller's EcomLens app, which does this successfully
       // against a billed project: the image part FIRST, then the text, and an
@@ -191,7 +197,12 @@ async function cloudflare({ model, key, refs, prompt }) {
   form.append('height', String(IMAGE_EDGE));
   form.append('image', new Blob([bytes], { type: mime }), `reference.${mime.split('/')[1] || 'png'}`);
 
-  const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form });
+  const res = await fetch(url, {
+    method: 'POST',
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    headers: { Authorization: `Bearer ${key}` },
+    body: form,
+  });
   const json = await res.json().catch(() => ({}));
 
   if (!res.ok || json.success === false) {
@@ -231,6 +242,7 @@ async function openai({ model, key, refs, prompt }) {
 
   const res = await fetch('https://api.openai.com/v1/images/edits', {
     method: 'POST',
+    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     headers: { Authorization: `Bearer ${key}` },
     body: form,
   });
