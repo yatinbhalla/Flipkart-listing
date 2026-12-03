@@ -27,6 +27,7 @@ import { jitterPrice } from '../price.js';
 import { enqueue, listQueue, removeJob, clearQueue, drain } from '../queue.js';
 import { interruptionReason, waitForNetwork } from '../../host/outage.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
+import { resolveProfile, profileBlocker, sellerBlocker } from '../profiles.js';
 import { runMeesho, runMeeshoBatch, meeshoBlocker, meeshoVariantFronts } from './meesho.js';
 
 export { variantNeedsImage };
@@ -265,7 +266,10 @@ function collector() {
 /** Run one queued job. Called by the queue, never by a route. */
 export async function runQueuedJob(job) {
   setActiveRun({ queued: job.id, pathId: job.pathId });
-  broadcast({ type: 'info', text: `━━ From the queue: ${job.pathName} ━━` });
+  broadcast({
+    type: 'info',
+    text: `━━ From the queue${job.profileName ? ` (${job.profileName})` : ''}: ${job.pathName} ━━`,
+  });
   try {
     const res = collector();
     if (job.kind === 'meesho') await runMeesho({ body: job.body }, res);
@@ -313,15 +317,37 @@ router.post('/queue', async (req, res) => {
   if (!path) return res.status(404).json({ error: 'Path not found.' });
   const shelved = archivedBlocker(path);
   if (shelved) return res.status(400).json({ error: shelved });
+
+  // Settled now, not when its turn comes: the body is replayed as it stands, and a
+  // job queued for one seller must not run as another because the page has since
+  // been switched to a different profile.
+  const profile = await resolveProfile(body.profile || path.profile);
+  if (path.profile !== profile.id) {
+    return res.status(400).json({
+      error: `"${path.name}" belongs to ${path.profile}, not ${profile.name}.`,
+    });
+  }
+  const notTheirs = profileBlocker(
+    profile,
+    kind === 'meesho'
+      ? ['meesho']
+      : Array.isArray(body.partners) && body.partners.length
+        ? body.partners
+        : [body.partner || 'flipkart'],
+  );
+  if (notTheirs) return res.status(400).json({ error: notTheirs });
+
   const fronts = (Array.isArray(body.frontImages) ? body.frontImages : []).filter(Boolean);
   if (!fronts.length) return res.status(400).json({ error: 'Select at least one Front View image.' });
   const cycles = Math.min(Math.max(Number(body.repeat) || 1, 1), 99);
   res.json(
     enqueue({
       kind,
-      body,
+      body: { ...body, profile: profile.id },
       pathId: path.id,
       pathName: path.name,
+      profile: profile.id,
+      profileName: profile.name,
       listings: fronts.length * cycles,
       storefronts:
         kind === 'meesho'
@@ -368,12 +394,31 @@ async function run(req, res) {
   if (!path) return res.status(404).json({ error: 'Path not found.' });
   const shelved = archivedBlocker(path);
   if (shelved) return res.status(400).json({ error: shelved });
+
+  // Whose run this is, and whether the path is theirs. A path belongs to one profile
+  // for its whole life; a mismatch is a stale page, never a reason to guess.
+  const profile = await resolveProfile(req.body.profile);
+  if (path.profile !== profile.id) {
+    return res.status(400).json({
+      error:
+        `"${path.name}" belongs to another profile (${path.profile}), not ${profile.name}. ` +
+        `Reload the page and pick it again.`,
+    });
+  }
+
   const storefronts = (Array.isArray(partners) && partners.length ? partners : [partner]).map((p) =>
     String(p).toLowerCase(),
   );
   const known = [...PARTNERS, 'meesho'];
   const unknown = storefronts.find((p) => !known.includes(p));
   if (unknown) return res.status(400).json({ error: `Unknown storefront "${unknown}".` });
+
+  // Which storefronts this seller may use at all. Flipkart allows one seller account
+  // per machine, so the relatives' profiles are Meesho-only — and listing their
+  // stock into the Flipkart account that is signed in here would be unpickable
+  // afterwards.
+  const notTheirs = profileBlocker(profile, storefronts);
+  if (notTheirs) return res.status(400).json({ error: notTheirs });
 
   // A path may declare the storefronts it belongs on. Some structures simply do not
   // exist everywhere: the baby towel variation varies by Brand Color, and Shopsy's
@@ -397,6 +442,8 @@ async function run(req, res) {
   if (storefronts.includes('meesho')) {
     const blocker = meeshoBlocker(path);
     if (blocker) return res.status(400).json({ error: blocker });
+    const noSeller = sellerBlocker(profile, path);
+    if (noSeller) return res.status(400).json({ error: noSeller });
   }
 
   // Shopsy for the same reason, and it costs more to find out late here: a path
@@ -532,7 +579,14 @@ async function run(req, res) {
   // Said once here rather than by whoever asked for the run, so every page learns
   // it — the tab that pressed the button, a second tab, and a tab that loads an
   // hour later and asks for the state on connect.
-  broadcast({ type: 'event', event: 'run-started', pathId, pathName: path.name });
+  broadcast({
+    type: 'event',
+    event: 'run-started',
+    pathId,
+    pathName: path.name,
+    profile: profile.id,
+    profileName: profile.name,
+  });
   res.json({ started: true, total: fronts.length, images: selected.length, cycles });
 
   const log = (text) => broadcast({ type: 'info', text });
@@ -581,7 +635,7 @@ async function run(req, res) {
 
       if (storefront === 'meesho') {
         const { listed, errors } = await runMeeshoBatch({
-          path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log,
+          path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log, profile,
         });
         allDone.push(...listed);
         report.push({
@@ -643,7 +697,7 @@ async function run(req, res) {
             stop: throwIfStopped,
           });
           throwIfStopped();
-          await L.selectBrand(page, path.brand, log);
+          await L.selectBrand(page, profile.brand || path.brand, log);
           try {
             L.assertStorefront(page, storefront);
             break;

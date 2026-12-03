@@ -23,6 +23,13 @@ import { jitterPrice } from '../price.js';
 import { drain } from '../queue.js';
 import { interruptionReason, waitForNetwork } from '../../host/outage.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
+import {
+  resolveProfile,
+  profileBlocker,
+  sellerBlocker,
+  meeshoAccount,
+  applySeller,
+} from '../profiles.js';
 
 const router = express.Router();
 
@@ -142,7 +149,15 @@ export function meeshoBlocker(path) {
  * hands this one storefront of several, and each announcing the run over is how a
  * progress bar ends up jumping back to the start halfway through.
  */
-export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {}, submit, log }) {
+export async function runMeeshoBatch({
+  path,
+  pathId,
+  fronts,
+  variantFronts = {},
+  submit,
+  log,
+  profile,
+}) {
   const done = [];
   // Kept so the run's finishing report can say what went wrong here, the same way
   // it does for Flipkart — a storefront that lists nothing is worth more than a
@@ -152,7 +167,7 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
   for (const v of path.variants) {
     extras[v.key] = await reusedImages(pathId, v === path.variants[0] ? null : v.key);
   }
-  let { page } = await getMeeshoSession(log);
+  let { page } = await getMeeshoSession(log, { account: meeshoAccount(profile) });
   broadcast({ type: 'event', event: 'batch-start', total: fronts.length });
 
   // Second chances, and only for the environment. Same reasoning as the Flipkart
@@ -177,7 +192,14 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
           // Flipkart one rather than sharing a figure — two marketplaces drifting in
           // step would be its own kind of pattern. Copied per product so the loaded
           // path keeps the seller's number for the listing after this.
-          const meesho = { ...M, sellingPrice: jitterPrice(M.sellingPrice, variant.mrp, 'meesho') };
+          // Whose shop this is, applied last: the profile's manufacturer and packer
+          // details win over anything the path carries, and a copied path carries
+          // none at all. This is the line that keeps one seller's name and address
+          // off another seller's listing.
+          const meesho = applySeller(profile, {
+            ...M,
+            sellingPrice: jitterPrice(M.sellingPrice, variant.mrp, 'meesho'),
+          });
           const front = k === 0 ? fronts[i] : variantFronts[v.key]?.[i];
           if (!front) throw new Error(`No front image for "${v.label || v.key}".`);
           products.push({ meesho, variant, sku: variant.sku, front, extras: extras[v.key] });
@@ -235,7 +257,7 @@ export async function runMeeshoBatch({ path, pathId, fronts, variantFronts = {},
           log(`⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — the part-built catalogue is left behind.`);
           try {
             await waitForNetwork({ log, stop: throwIfStopped });
-            ({ page } = await getMeeshoSession(log));
+            ({ page } = await getMeeshoSession(log, { account: meeshoAccount(profile) }));
             retried.set(i, used + 1);
             i -= 1;
             continue;
@@ -286,10 +308,27 @@ export async function runMeesho(req, res) {
   const { pathId, frontImages = [], variantImages = {}, repeat = 1, submit = false } = req.body || {};
   const path = await getPath(pathId);
   if (!path) return res.status(404).json({ error: 'Path not found.' });
+
+  // Whose run this is, checked against whose path it is. A path belongs to one
+  // profile for its whole life, so a mismatch here is a bug or a stale page — never
+  // something to list through on a guess about which account was meant.
+  const profile = await resolveProfile(req.body?.profile);
+  if (path.profile !== profile.id) {
+    return res.status(400).json({
+      error:
+        `"${path.name}" belongs to another profile (${path.profile}), not ${profile.name}. ` +
+        `Reload the page and pick it again.`,
+    });
+  }
+  const refused = profileBlocker(profile, ['meesho']);
+  if (refused) return res.status(400).json({ error: refused });
+
   const shelved = archivedBlocker(path);
   if (shelved) return res.status(400).json({ error: shelved });
   const blocker = meeshoBlocker(path);
   if (blocker) return res.status(400).json({ error: blocker });
+  const noSeller = sellerBlocker(profile, path);
+  if (noSeller) return res.status(400).json({ error: noSeller });
 
   const selected = Array.isArray(frontImages) ? frontImages : [frontImages];
   if (!selected.length) return res.status(400).json({ error: 'Select at least one front image.' });
@@ -304,14 +343,29 @@ export async function runMeesho(req, res) {
   const lined = meeshoVariantFronts(path, variantImages, cycles, fronts.length);
   if (lined.error) return res.status(400).json({ error: lined.error });
 
-  broadcast({ type: 'event', event: 'run-started', pathId, pathName: path.name });
+  broadcast({
+    type: 'event',
+    event: 'run-started',
+    pathId,
+    pathName: path.name,
+    profile: profile.id,
+    profileName: profile.name,
+  });
   res.json({ started: true });
   const log = (text) => broadcast({ type: 'info', text });
   try {
     if (cycles > 1) {
       log(`Repeating ${selected.length} image(s) × ${cycles} = ${fronts.length} listings.`);
     }
-    await runMeeshoBatch({ path, pathId, fronts, variantFronts: lined.fronts, submit, log });
+    await runMeeshoBatch({
+      path,
+      pathId,
+      fronts,
+      variantFronts: lined.fronts,
+      submit,
+      log,
+      profile,
+    });
   } catch (err) {
     broadcast({ type: 'error', text: err.message });
   } finally {
@@ -326,7 +380,9 @@ export async function runMeesho(req, res) {
 router.get('/catalogs', async (req, res) => {
   if (getActiveRun()) return res.status(409).json({ error: 'A run is in progress.' });
   try {
-    const { page } = await getMeeshoSession(() => {});
+    // Whose catalogues to read. Defaults to the main profile, as it always did.
+    const account = meeshoAccount(await resolveProfile(req.query.profile));
+    const { page } = await getMeeshoSession(() => {}, { account });
     await page.goto(CATALOG_LIST_URL, { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(5000);
     const tab = String(req.query.tab || 'Single Uploads');

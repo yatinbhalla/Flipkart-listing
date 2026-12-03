@@ -11,11 +11,18 @@ import { pageIsBlank, waitForNetwork } from '../../host/outage.js';
  * storefronts could never be driven at the same time — and the cookies have
  * nothing to do with each other anyway.
  *
- * One account only, by instruction. The standalone Meesho lister juggles three
- * seller logins; this app drives Yatin's and nothing else, so the credentials come
- * straight from the environment with no account plumbing.
+ * One directory and one pair of credentials PER SELLER, for the same reason. The app
+ * now lists for three Meesho accounts; a shared cookie jar would mean the second run
+ * of an evening silently listing one relative's stock into another's shop, which is
+ * the kind of mistake no amount of care at the form level can undo. The account to
+ * use is passed in, never assumed — see src/server/profiles.js.
  */
-const PROFILE_DIR = path.resolve('data/.meesho-profile');
+const DEFAULT_ACCOUNT = {
+  dir: path.resolve('data/.meesho-profile'),
+  emailVar: 'MEESHO_EMAIL',
+  passwordVar: 'MEESHO_PASSWORD',
+  label: 'Meesho',
+};
 // supplier.meesho.com/ is a MARKETING page that links to /panel/ — signed in or
 // not. Landing there and looking for panel links is how a signed-out browser gets
 // mistaken for a signed-in one, so every check below works off the /panel/ path.
@@ -28,6 +35,9 @@ const LOGIN_URL = 'https://supplier.meesho.com/panel/v3/new/root/login';
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
 
 let _context = null;
+// Which account the open browser belongs to. Switching sellers closes it rather
+// than reusing it: the cookies in that directory are the other shop's.
+let _account = null;
 
 /**
  * Is this a signed-in supplier panel?
@@ -72,11 +82,14 @@ const PANEL_MARKERS = ['text=/^Catalog Uploads$/i', 'text=/^Manage Orders$/i'];
  * captcha, neither of which can be automated, so this is best effort and the
  * caller falls back to waiting for the seller to finish by hand.
  */
-async function attemptLogin(page, log) {
-  const email = process.env.MEESHO_EMAIL;
-  const password = process.env.MEESHO_PASSWORD;
+async function attemptLogin(page, log, account) {
+  const email = process.env[account.emailVar];
+  const password = process.env[account.passwordVar];
   if (!email || !password) {
-    log('No MEESHO_EMAIL / MEESHO_PASSWORD set — finish signing in manually.');
+    log(
+      `No ${account.emailVar} / ${account.passwordVar} in .env — ` +
+        `sign in to ${account.label}'s panel by hand in the window.`,
+    );
     return false;
   }
 
@@ -116,7 +129,17 @@ async function attemptLogin(page, log) {
   }
 }
 
-export async function getMeeshoSession(log = console.log) {
+export async function getMeeshoSession(log = console.log, { account } = {}) {
+  const want = account || DEFAULT_ACCOUNT;
+
+  // A browser open on another seller's account is worse than no browser at all.
+  if (_context && _account && _account.dir !== want.dir) {
+    log(`Closing ${_account.label}'s Meesho window — this run is ${want.label}'s.`);
+    await _context.close().catch(() => {});
+    _context = null;
+    _account = null;
+  }
+
   if (_context) {
     try {
       const page = _context.pages()[0] || (await _context.newPage());
@@ -125,13 +148,14 @@ export async function getMeeshoSession(log = console.log) {
       return { context: _context, page };
     } catch {
       _context = null;
+      _account = null;
     }
   }
 
-  await fs.mkdir(PROFILE_DIR, { recursive: true });
-  log('Launching Chromium for Meesho…');
+  await fs.mkdir(want.dir, { recursive: true });
+  log(`Launching Chromium for ${want.label}'s Meesho panel…`);
   try {
-    _context = await chromium.launchPersistentContext(PROFILE_DIR, {
+    _context = await chromium.launchPersistentContext(want.dir, {
       headless: false,
       viewport: null,
       args: ['--start-maximized', '--disable-blink-features=AutomationControlled'],
@@ -139,13 +163,19 @@ export async function getMeeshoSession(log = console.log) {
   } catch (err) {
     if (/in use|profile|locked|SingletonLock/i.test(String(err.message))) {
       throw new Error(
-        'A Chromium window is already using the saved Meesho profile. Close it and try again.',
+        `A Chromium window is already using ${want.label}'s saved Meesho profile. ` +
+          'Close it and try again.',
       );
     }
     throw err;
   }
-  _context.on('close', () => {
-    _context = null;
+  _account = want;
+  const opened = _context;
+  opened.on('close', () => {
+    if (_context === opened) {
+      _context = null;
+      _account = null;
+    }
   });
 
   const page = _context.pages()[0] || (await _context.newPage());
@@ -166,31 +196,35 @@ export async function getMeeshoSession(log = console.log) {
   }
 
   if (await isLoggedIn(page)) {
-    log('✓ Already signed in to Meesho (profile restored).');
+    log(`✓ Already signed in to ${want.label}'s Meesho panel (profile restored).`);
     return { context: _context, page };
   }
 
   log('Not signed in — attempting automatic login…');
-  if (await attemptLogin(page, log)) {
-    log('✓ Signed in to Meesho.');
+  if (await attemptLogin(page, log, want)) {
+    log(`✓ Signed in to ${want.label}'s Meesho panel.`);
     return { context: _context, page };
   }
 
-  log(`Waiting up to ${LOGIN_TIMEOUT_MS / 60000} minutes for you to finish signing in…`);
+  log(
+    `Waiting up to ${LOGIN_TIMEOUT_MS / 60000} minutes for you to sign in to ` +
+      `${want.label}'s panel…`,
+  );
   const start = Date.now();
   while (Date.now() - start < LOGIN_TIMEOUT_MS) {
     // No re-navigation while polling: reloading the page mid-login throws away a
     // half-completed OTP step, which is exactly when the seller needs it left alone.
     if (await isLoggedIn(page)) {
-      log('✓ Signed in to Meesho.');
+      log(`✓ Signed in to ${want.label}'s Meesho panel.`);
       return { context: _context, page };
     }
     await page.waitForTimeout(2000);
   }
-  throw new Error('Meesho login timed out.');
+  throw new Error(`Meesho login timed out for ${want.label}.`);
 }
 
 export async function closeMeeshoSession() {
   await _context?.close().catch(() => {});
   _context = null;
+  _account = null;
 }

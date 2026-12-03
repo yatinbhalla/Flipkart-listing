@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useWebSocket } from './hooks/useWebSocket.js';
 import LiveLog from './components/LiveLog.jsx';
 import SharedImages from './components/SharedImages.jsx';
@@ -10,10 +10,32 @@ import ProductPicker from './components/ProductPicker.jsx';
 import ArchivedPaths from './components/ArchivedPaths.jsx';
 import QueuePanel from './components/QueuePanel.jsx';
 import RunReport from './components/RunReport.jsx';
+import ProfilePicker from './components/ProfilePicker.jsx';
+import ProfilePanel from './components/ProfilePanel.jsx';
+
+/**
+ * Which seller the page is working for, remembered across reloads.
+ *
+ * In localStorage rather than in the URL or in memory: the seller works through one
+ * relative's catalogue for an evening, and having the page come back to Yatin's 131
+ * paths after every refresh would be both annoying and dangerous — the storefront
+ * buttons and the Create draft button would quietly be about someone else.
+ */
+const STORED_PROFILE = 'listonce.profile';
 
 export default function App() {
   const { lines, events, clear } = useWebSocket();
+  const [profiles, setProfiles] = useState([]);
+  const [profileId, setProfileId] = useState(
+    () => window.localStorage.getItem(STORED_PROFILE) || 'yatin-fabrico',
+  );
   const [paths, setPaths] = useState([]);
+  // Whose catalogue the page is meant to be showing, readable without waiting for a
+  // render. Two fetches can be in the air at once — clicking a seller in the picker
+  // also focuses the window, which starts a refresh of its own — and the slower one
+  // used to land last and win. The ref is the referee: a reply for a profile that is
+  // no longer this one is dropped.
+  const wanted = useRef(profileId);
   const [selectedId, setSelectedId] = useState(null);
   const [running, setRunning] = useState(false);
   const [queue, setQueue] = useState([]);
@@ -33,8 +55,12 @@ export default function App() {
   // shows stale data indefinitely, which reads as the app being wrong about a path
   // rather than merely out of date. Re-fetching on focus costs one request when the
   // seller comes back to the window.
+  // Reads the profile from the ref rather than the closure: with an empty dependency
+  // list this listener keeps the first render's refresh, whose profile is whichever
+  // one the page opened on, and it would quietly re-fetch that seller's catalogue
+  // into another seller's page every time the window regained focus.
   useEffect(() => {
-    const onFocus = () => refresh();
+    const onFocus = () => refresh(wanted.current);
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
@@ -109,10 +135,20 @@ export default function App() {
     }));
   }, [events['item-done']]);
 
-  async function refresh() {
-    const res = await fetch('/api/paths');
+  async function refresh(forProfile = profileId) {
+    // Only this seller's catalogue. The server filters rather than the client, so a
+    // path belonging to someone else is never in the page to be picked by accident.
+    const res = await fetch(`/api/paths?profile=${encodeURIComponent(forProfile)}`);
     const data = await res.json();
+    // Someone else's catalogue arriving late. Dropped rather than merged: showing it
+    // would put another seller's paths under this profile's name, next to a Create
+    // draft button that lists into this profile's account.
+    if (forProfile !== wanted.current) return;
     setPaths(data);
+    fetch('/api/profiles')
+      .then((r) => r.json())
+      .then((list) => setProfiles(Array.isArray(list) ? list : []))
+      .catch(() => {});
     // The queue is the server's, so a reloaded page picks up what is already in it.
     fetch('/api/run/queue')
       .then((r) => r.json())
@@ -140,8 +176,37 @@ export default function App() {
     // whatever selectedId was when it was registered. Reading the state variable
     // here would see `null` forever and reset the seller's choice to the first
     // path every time the window regained focus.
+    //
+    // Kept only if it is one of THESE paths. "Whatever was chosen before, if
+    // anything" was enough while there was one catalogue; with three it meant a
+    // switch of profile could leave the page holding an id belonging to another
+    // seller — which renders as "no paths yet" above a picker listing 131 of them.
     const live = data.filter((p) => !p.archived);
-    setSelectedId((current) => current || (live.length ? live[0].id : null));
+    setSelectedId((current) =>
+      live.some((p) => p.id === current) ? current : live.length ? live[0].id : null,
+    );
+  }
+
+  const profile = profiles.find((p) => p.id === profileId) || null;
+
+  /**
+   * Switch seller.
+   *
+   * The selection is dropped first, not after the fetch: for the moment between the
+   * two, `paths` still holds the previous seller's catalogue, and a selected path
+   * from it would be rendered under the new profile's name — with a Create draft
+   * button that would list it into the wrong account if it were quick enough.
+   */
+  function switchProfile(id) {
+    if (id === profileId) return;
+    // Before anything async: this is what makes a reply already in flight for the
+    // previous seller recognisable as stale.
+    wanted.current = id;
+    window.localStorage.setItem(STORED_PROFILE, id);
+    setProfileId(id);
+    setSelectedId(null);
+    setPaths([]);
+    refresh(id);
   }
 
   const selected = paths.find((p) => p.id === selectedId);
@@ -205,6 +270,9 @@ export default function App() {
           almost identically by name — "Kitchen Apron" and "Kitchen Apron variation" —
           so the split is by what they actually are: one listing, or one listing
           carrying several variants. Searching stays inside the row you type in. */}
+      <ProfilePicker profiles={profiles} activeId={profileId} onSelect={switchProfile} />
+      <ProfilePanel profile={profile} onSaved={() => refresh()} />
+
       <ArchivedPaths
         paths={archived}
         selectedId={selectedId}
@@ -240,7 +308,13 @@ export default function App() {
         </div>
       )}
 
-      {!selected && <p className="text-sm text-slate-500">No paths yet.</p>}
+      {!selected && (
+        <p className="text-sm text-slate-500">
+          {profile
+            ? `No paths for ${profile.name} yet. Add one, or copy a product across from another profile.`
+            : 'No paths yet.'}
+        </p>
+      )}
 
       {selected && (
         <div className="grid gap-5 lg:grid-cols-[1fr_20rem]">
@@ -292,6 +366,7 @@ export default function App() {
             {!selected.archived && (
               <RunPanel
                 path={selected}
+                profile={profile}
                 running={running}
                 runningPath={runningPath}
                 progress={progress}

@@ -50,6 +50,10 @@ const summary = (job) => ({
   kind: job.kind,
   pathId: job.pathId,
   pathName: job.pathName,
+  // Whose run it is. With three sellers' catalogues in one app, a queue that only
+  // says "Net Table Cover variation" is a queue you have to guess at.
+  profile: job.profile,
+  profileName: job.profileName,
   listings: job.listings,
   storefronts: job.storefronts,
   sendToQc: job.sendToQc,
@@ -67,9 +71,9 @@ export function enqueue(job) {
   jobs.push(entry);
   broadcast({
     type: 'info',
-    text: `Queued: ${entry.pathName} — ${entry.listings} listing${
-      entry.listings === 1 ? '' : 's'
-    }, ${jobs.length} waiting.`,
+    text: `Queued${entry.profileName ? ` for ${entry.profileName}` : ''}: ${entry.pathName} — ${
+      entry.listings
+    } listing${entry.listings === 1 ? '' : 's'}, ${jobs.length} waiting.`,
   });
   announce();
   // Nothing is running, so this one starts now rather than waiting for a run that

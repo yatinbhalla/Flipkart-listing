@@ -20,10 +20,17 @@ import { generateCopy, generateCopyPool } from '../../ai/content.js';
 import { composeCopyPool } from '../../ai/compose.js';
 import { COPY_POOL_SIZE } from '../constants.js';
 import { broadcast } from '../index.js';
+import { DEFAULT_PROFILE_ID } from '../profiles.js';
 
 const router = express.Router();
 
-router.get('/', async (_req, res) => res.json(await listPaths()));
+/**
+ * GET /api/paths?profile=<id> — one profile's catalogue.
+ *
+ * Without the parameter it answers with everything, as it always did: the client
+ * always sends one, and a bare call is still the honest answer to "what is stored".
+ */
+router.get('/', async (req, res) => res.json(await listPaths(req.query.profile || null)));
 
 router.get('/:id', async (req, res) => {
   const config = await getPath(req.params.id);
@@ -33,7 +40,12 @@ router.get('/:id', async (req, res) => {
 
 router.put('/:id', async (req, res) => {
   try {
-    res.json(await savePath(req.params.id, req.body));
+    // A path cannot change hands. Whose it is, is decided when it is created or
+    // copied — anything else would move a product between two sellers' accounts on
+    // a stray request body.
+    const existing = await getPath(req.params.id);
+    const profile = existing ? existing.profile : req.body.profile || DEFAULT_PROFILE_ID;
+    res.json(await savePath(req.params.id, { ...req.body, profile }));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

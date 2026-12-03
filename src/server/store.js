@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { vocabulary } from '../ai/compose.js';
+import { DEFAULT_PROFILE_ID } from './profiles.js';
 
 const DATA = path.resolve('data');
 const PATHS_DIR = path.join(DATA, 'paths');
@@ -41,7 +42,25 @@ function productTypeOf(config) {
   }
 }
 
-export async function listPaths() {
+/**
+ * Whose path this is.
+ *
+ * Written into the config when a path is saved, and assumed to be the default
+ * profile when absent — which is every path built before the app had profiles. One
+ * flat directory still holds them all, and the id carries the owner for anyone but
+ * the default ("heena--apron-black-multi-floral"), so two profiles can hold the same
+ * product without their images, variants or SKU folders ever colliding.
+ *
+ * WHY not a directory per profile: thirty-odd call sites turn a path id into a file
+ * path, and every one of them would have had to learn about profiles. One that was
+ * missed would read the wrong seller's catalogue — silently, and in the one part of
+ * the app where silence is most expensive. Ids that cannot collide make that class
+ * of mistake impossible instead of unlikely.
+ */
+export const profileOf = (config) => config?.profile || DEFAULT_PROFILE_ID;
+
+/** Every path, or only one profile's. */
+export async function listPaths(profileId = null) {
   await fs.mkdir(PATHS_DIR, { recursive: true });
   const entries = await fs.readdir(PATHS_DIR, { withFileTypes: true });
   const out = [];
@@ -49,6 +68,8 @@ export async function listPaths() {
     if (!entry.isDirectory()) continue;
     const config = await readJson(path.join(pathDir(entry.name), 'config.json'), null);
     if (!config) continue;
+    config.profile = profileOf(config);
+    if (profileId && config.profile !== profileId) continue;
     config.id = entry.name;
     config._sharedImagesReady = await sharedImagesReady(entry.name);
     config._sharedImageSlots = await sharedImageSlots(entry.name);
@@ -100,6 +121,7 @@ export async function getPath(id) {
   const config = await readJson(path.join(pathDir(id), 'config.json'), null);
   if (!config) return null;
   config.id = id;
+  config.profile = profileOf(config);
   config._sharedImagesReady = await sharedImagesReady(id);
   config._sharedImageSlots = await sharedImageSlots(id);
   config._variantImages = await variantImageCounts(id);
@@ -123,6 +145,70 @@ export async function savePath(id, config) {
 
 export async function deletePath(id) {
   await fs.rm(pathDir(id), { recursive: true, force: true });
+}
+
+/**
+ * The seller's own identity, which no copy may inherit.
+ *
+ * A path carries whose product it is twice over: the Meesho manufacturer and packer
+ * fields, which are typed onto every listing, and the Flipkart manufacturer/packer
+ * details string, which holds a full postal address. Copying a path to another
+ * profile and leaving these in place would put one seller's name and home address on
+ * another seller's listing — the single most expensive mistake this feature could
+ * make, and a silent one, since the form would fill in perfectly.
+ *
+ * So a copy carries none of them and the new profile must supply its own.
+ */
+const SELLER_FIELDS = {
+  meesho: ['manufacturerName', 'manufacturerAddress', 'packerName', 'packerAddress'],
+  shared: ['manufacturerDetails', 'packerDetails'],
+};
+
+/**
+ * Give another profile its own copy of a path — config, reused images and all.
+ *
+ * A one-time copy, not a link: editing either afterwards leaves the other alone, so
+ * a price or a photo changed for one seller cannot surprise the other. The generated
+ * image pool is deliberately NOT copied — it lives under the product's SKU code
+ * (data/generated/TC_HN_BGF), which is the same product whoever is selling it, and
+ * those images cost real money to make.
+ */
+export async function copyPath(fromId, toId, { profile, name } = {}) {
+  const source = await readJson(path.join(pathDir(fromId), 'config.json'), null);
+  if (!source) throw new Error(`No path "${fromId}" to copy.`);
+  if (await readJson(path.join(pathDir(toId), 'config.json'), null)) {
+    throw new Error(`"${toId}" already exists — refusing to overwrite it.`);
+  }
+
+  const copy = JSON.parse(JSON.stringify(source));
+  for (const [group, keys] of Object.entries(SELLER_FIELDS)) {
+    if (!copy[group]) continue;
+    for (const key of keys) delete copy[group][key];
+  }
+  // Meesho never asks for a brand; Flipkart does, and this profile is not the one
+  // that can list there. Left empty rather than claiming someone else's.
+  copy.brand = '';
+  copy.profile = profile;
+  if (name) copy.name = name;
+  copy.copiedFrom = fromId;
+  copy.createdAt = new Date().toISOString();
+
+  await fs.mkdir(pathDir(toId), { recursive: true });
+  await fs.writeFile(
+    path.join(pathDir(toId), 'config.json'),
+    JSON.stringify({ ...copy, updatedAt: copy.createdAt }, null, 2),
+    'utf8',
+  );
+
+  // The reused photographs, and any per-variant overrides of them. Both are files
+  // on disk rather than references, so each profile ends up able to change its own.
+  for (const sub of ['shared_images', 'variants']) {
+    const from = path.join(pathDir(fromId), sub);
+    if (await fs.stat(from).catch(() => null)) {
+      await fs.cp(from, path.join(pathDir(toId), sub), { recursive: true });
+    }
+  }
+  return getPath(toId);
 }
 
 /**

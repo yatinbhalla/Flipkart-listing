@@ -12,12 +12,14 @@ import sessionRouter from './routes/session.js';
 import discoverRouter from './routes/discover.js';
 import meeshoRouter from './routes/meesho.js';
 import imagesRouter from './routes/images.js';
+import profilesRouter from './routes/profiles.js';
 import { setAiRecovery } from '../browser/form.js';
 import { recoverClick } from '../ai/recover.js';
 import { listSkus, listPaths, savePath } from './store.js';
 import { seedPath } from './seed.js';
 import { keepAwake, releaseAll } from '../host/awake.js';
 import { watchForSleep } from '../host/sleep.js';
+import { DEFAULT_PROFILE_ID } from './profiles.js';
 
 const app = express();
 const server = createServer(app);
@@ -190,6 +192,7 @@ app.use('/api/session', sessionRouter);
 app.use('/api/discover', discoverRouter);
 app.use('/api/meesho', meeshoRouter);
 app.use('/api/images', imagesRouter);
+app.use('/api/profiles', profilesRouter);
 app.get('/api/skus', async (_req, res) => res.json(await listSkus()));
 app.get('/api/health', (_req, res) => {
   const key = process.env.GEMINI_API_KEY;
@@ -220,7 +223,7 @@ async function bootstrap() {
   await fs.mkdir('data', { recursive: true });
   const existing = await listPaths();
   if (!existing.length) {
-    await savePath(seedPath.id, seedPath);
+    await savePath(seedPath.id, { ...seedPath, profile: DEFAULT_PROFILE_ID });
     console.log('   Seeded the "PVC Table Cover" path from the verified manual listing.');
   }
 }

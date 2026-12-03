@@ -27,6 +27,7 @@
 - [🛠️ Tech Stack](#️-tech-stack)
 - [🔐 Auth & Login Flow](#-auth--login-flow)
 - [🧑‍🤝‍🧑 Roles & RBAC](#-roles--rbac)
+- [👪 Profiles — Three Sellers, One App](#-profiles--three-sellers-one-app)
 - [🧠 Application State — WS + Path Store](#-application-state--ws--path-store)
 - [📄 Pages](#-pages)
 - [🧩 Components](#-components)
@@ -206,6 +207,37 @@ Flipkart-listing/
 **This is a single-user desktop tool.** No multi-tenant model, no role hierarchy, no auth middleware. The only "role" is the OS user running `npm start`.
 
 **Why no RBAC?** The app runs locally and never accepts inbound network traffic — every Express route is bound to `localhost:3002`. Adding RBAC would be ceremony without benefit. Fork it for a team deployment and the auth layer slots in between the `cors`/`express.json` middleware and the route handlers.
+
+Profiles (below) are **not** an auth boundary. They separate catalogues and accounts, not permissions — whoever is at the keyboard can switch between all three.
+
+---
+
+## 👪 Profiles — Three Sellers, One App
+
+One copy of the app lists for three sellers, each with its own catalogue, its own storefront account, and its own details on the listing.
+
+| Profile | Storefronts | Paths | Login in `.env` |
+| --- | --- | --- | --- |
+| `yatin-fabrico` | Flipkart · Shopsy · Meesho | 131 | `FLIPKART_*`, `MEESHO_EMAIL` / `MEESHO_PASSWORD` |
+| `heena` | Meesho only | 131 (copied from `yatin-fabrico`) | `MEESHO_EMAIL_HEENA` / `MEESHO_PASSWORD_HEENA` |
+| `deepa` | Meesho only | 0 — different products, added by hand | `MEESHO_EMAIL_DEEPA` / `MEESHO_PASSWORD_DEEPA` |
+
+**Why two of them are Meesho-only.** Flipkart allows one seller account per machine, and this machine already has one. Meesho does not, so each profile signs in to Meesho with its own browser profile directory (`data/.meesho-profile`, `-heena`, `-deepa`) and its own stored session. The storefront row in the UI offers a profile only the storefronts it actually has — Flipkart and Shopsy are absent for the other two rather than present and failing at midnight.
+
+**What a copied path is.** `tools/copy-catalogue.mjs` gives a profile its own independent copy of another's catalogue: config, reused photographs and per-variant overrides are copied as files, so a price or a photo changed on one leaves the other alone. Three things are deliberately *not* copied:
+
+- **Manufacturer and packer details**, and the Flipkart brand — a listing naming the wrong manufacturer and address is both wrong and unpickable afterwards. Each profile supplies its own, and **a run is refused until it does**.
+- **The archived flag is kept**, not cleared: a product out of stock for one seller is usually out of stock for the other.
+- **Generated images are shared, not duplicated.** They are filed under the product's SKU prefix (`data/generated/TC_HN_BGF/`), not the path, so both profiles draw on the same pool. It is the same product whoever sells it, and those images cost money to make.
+
+```bash
+node tools/copy-catalogue.mjs --from yatin-fabrico --to heena          # dry run
+node tools/copy-catalogue.mjs --from yatin-fabrico --to heena --write
+```
+
+**SKU codes are shared, not per-profile.** One ledger (`data/used_skus.json`) across all three, so a number allocated to Heena's listing is never handed to Yatin's. Same patterns, no collisions.
+
+**Where it lives.** `src/server/profiles.js` is the registry (`listProfiles`, `resolveProfile`, `meeshoAccount`, `profileBlocker`, `sellerBlocker`, `applySeller`); `src/server/routes/profiles.js` serves it, reporting only whether each login is **present** in `.env`, never its value. Every path config carries a `profile` field, and a path cannot change hands — `PUT /api/paths/:id` preserves it, and a run whose body names a different profile than the path's is refused rather than listed into the wrong shop.
 
 ---
 

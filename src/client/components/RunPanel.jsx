@@ -22,7 +22,7 @@ const REF_SLOTS = [
 ];
 
 
-export default function RunPanel({ path, running, runningPath, progress, onStarted }) {
+export default function RunPanel({ path, profile, running, runningPath, progress, onStarted }) {
   const [uploaded, setFronts] = useState([]);      // [{ path, name, width, height, upscaled }]
   const [variantImages, setVariantImages] = useState({});
   const [preview, setPreview] = useState(null);
@@ -37,6 +37,25 @@ export default function RunPanel({ path, running, runningPath, progress, onStart
   // An ordered list, not one choice: a set of images is usually listed on more than
   // one storefront, and the order is the order they were picked in.
   const [partner, setPartner] = useState(['flipkart']);
+  // Which storefronts this seller even has. Flipkart allows one seller account per
+  // machine, so the relatives' profiles are Meesho-only and the other two buttons
+  // are not theirs to press — the server refuses them, and a button that is always
+  // refused is worse than no button.
+  const allowed =
+    Array.isArray(profile?.storefronts) && profile.storefronts.length
+      ? profile.storefronts
+      : ['flipkart', 'shopsy', 'meesho'];
+
+  // A profile switch has to reset the choice. ['flipkart'] is the right default for
+  // the one profile that has Flipkart and nonsense for the two that do not — and the
+  // refusal would land after the path was chosen and the images uploaded.
+  useEffect(() => {
+    setPartner((chosen) => {
+      const kept = chosen.filter((p) => allowed.includes(p));
+      if (kept.length) return kept;
+      return [allowed.includes('flipkart') ? 'flipkart' : allowed[0]];
+    });
+  }, [profile?.id]);
   const [stopping, setStopping] = useState(false);
 
   // Front images are either uploaded (as they always were) or generated from one of
@@ -408,6 +427,9 @@ export default function RunPanel({ path, running, runningPath, progress, onStart
     );
     const common = {
       pathId: path.id,
+      // Whose run this is. Checked against the path's own profile by the server, so a
+      // page left open on one seller cannot list another's stock.
+      profile: profile?.id,
       frontImages: fronts.map((f) => f.path),
       repeat: cycles,
       variantImages: variants,
@@ -973,7 +995,9 @@ export default function RunPanel({ path, running, runningPath, progress, onStart
             ['flipkart', 'Flipkart'],
             ['shopsy', 'Shopsy'],
             ['meesho', 'Meesho'],
-          ].map(([id, label]) => {
+          ]
+            .filter(([id]) => allowed.includes(id))
+            .map(([id, label]) => {
             const at = partner.indexOf(id);
             return (
               <button
