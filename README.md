@@ -283,6 +283,8 @@ Single-screen app — everything the daily workflow needs is on one view.
 | `RunPanel` | Per-variant front-image upload, copy/SKU preview with expandable descriptions and keyword pills, QC opt-in, readiness-gated run button |
 | `SharedImages` | Uploads slots 2–5 once per path, with a ready/missing badge |
 | `LiveLog` | Colour-coded by message type, auto-scrolls, `clear` button |
+| `RunReport` | What the last stretch of listing did — every path of a queued batch, every storefront each was listed on, and the paths that never started, with the reason |
+| `ProfilePicker` / `ProfilePanel` | Whose shop is being listed, and whether that profile is ready to list at all |
 | `App` | Path selection, run lifecycle, tab-status panel fed by the `tabs` WS event |
 
 ---

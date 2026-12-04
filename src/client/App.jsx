@@ -43,9 +43,11 @@ export default function App() {
   // refresh, when the page has no idea what it walked in on and the selected path
   // is usually not the one listing.
   const [runningPath, setRunningPath] = useState('');
-  // The finished run's result, per storefront. Outlives the run on purpose: the
-  // question it answers is asked once the hour is over.
-  const [lastRun, setLastRun] = useState(null);
+  // What the last stretch of listing did: every run of it, each with its own
+  // storefronts. Outlives the runs on purpose — the question it answers is asked
+  // once the night is over, and for a queue of five paths the answer is five rows,
+  // not the one that happened to go last.
+  const [runs, setRuns] = useState([]);
   const [progress, setProgress] = useState({ total: 0, completed: 0, ok: 0, failed: 0 });
 
   useEffect(() => { refresh(); }, []);
@@ -72,8 +74,12 @@ export default function App() {
     if (!end) return;
     setRunning(false);
     setRunningPath('');
-    if (end.report?.length) {
-      setLastRun({ at: new Date().toISOString(), pathName: end.pathName || '', report: end.report });
+    // The server stamps the whole chain onto the event, so a queue that is still
+    // draining shows every path finished so far and adds to it rather than replacing
+    // what is there.
+    if (end.batch?.length) setRuns(end.batch);
+    else if (end.report?.length) {
+      setRuns([{ at: new Date().toISOString(), pathName: end.pathName || '', report: end.report }]);
     }
   }, [events['run-finished']]);
 
@@ -91,7 +97,8 @@ export default function App() {
     if (!state) return;
     setRunning(state.running);
     setRunningPath(state.running ? state.pathName || '' : '');
-    if (state.lastRun?.report?.length) setLastRun(state.lastRun);
+    if (state.batch?.length) setRuns(state.batch);
+    else if (state.lastRun?.report?.length) setRuns([state.lastRun]);
     if (state.total > 0) {
       setProgress({
         total: state.total,
@@ -161,7 +168,8 @@ export default function App() {
       .then((state) => {
         setRunning(Boolean(state.running));
         setRunningPath(state.running ? state.pathName || '' : '');
-        if (state.lastRun?.report?.length) setLastRun(state.lastRun);
+        if (state.batch?.length) setRuns(state.batch);
+        else if (state.lastRun?.report?.length) setRuns([state.lastRun]);
         if (state.total > 0) {
           setProgress({
             total: state.total,
@@ -376,7 +384,7 @@ export default function App() {
           </div>
 
           <aside className="space-y-4">
-            <RunReport run={lastRun} onDismiss={() => setLastRun(null)} />
+            <RunReport runs={runs} onDismiss={() => setRuns([])} />
             <QueuePanel
               jobs={queue}
               onRemove={(id) =>

@@ -66,13 +66,46 @@ let progress = { total: 0, completed: 0, ok: 0, failed: 0 };
  * panel where thirty listings should be.
  */
 let lastRun = null;
+/**
+ * Every run since the browser was last idle — a queue's whole night, not its last hour.
+ *
+ * `lastRun` answers "what did that run do", which was the right question while a run
+ * was something you pressed a button for and watched. Queue five paths and go to bed
+ * and the question changes: what happened to all five, on every storefront each of
+ * them was listed on. The last run's report answers a fifth of it, and the four paths
+ * before it have scrolled out of the log.
+ *
+ * A chain stays open while runs follow one another out of the queue and is closed
+ * when the queue drains — queue.js says so, because it is the only thing that knows
+ * nothing more is coming. The finished chain is kept while the next one builds up, so
+ * a page opened during tomorrow's first run still shows last night's.
+ */
+let batch = [];
+let lastBatch = [];
+let batchOpen = false;
+/** Whose run it is, remembered from run-started: the finishing event does not say. */
+let runProfile = '';
 
 function track(message) {
   if (message?.type !== 'event') return;
   switch (message.event) {
     case 'run-started':
       runLabel = message.pathName || '';
+      runProfile = message.profileName || '';
+      // A new chain clears the board. The one before it is kept rather than dropped:
+      // the first run of a new batch is exactly when someone is most likely to look
+      // at what the last one did.
+      if (!batchOpen) {
+        if (batch.length) lastBatch = batch;
+        batch = [];
+        batchOpen = true;
+      }
       progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+      break;
+    // Broadcast by the queue when the browser falls idle: nothing more is coming, so
+    // the next run that starts belongs to a new chain.
+    case 'queue-drained':
+      batchOpen = false;
       break;
     case 'batch-start':
       progress = { total: message.total || 0, completed: 0, ok: 0, failed: 0 };
@@ -89,9 +122,21 @@ function track(message) {
       lastRun = {
         at: new Date().toISOString(),
         pathName: message.pathName || runLabel,
+        profileName: runProfile,
         report: Array.isArray(message.report) ? message.report : [],
+        // Set when the run never began — refused for missing details, or thrown out
+        // of before the first listing. It belongs in the batch all the same: "that
+        // path did not run, and here is why" is half of what the morning report is
+        // for, and a path silently missing from it reads as one that went fine.
+        error: message.error || '',
       };
+      batch = [...batch, lastRun];
+      // Stamped onto the event on its way out. The page hears events and nothing
+      // else, and asking it to keep its own tally of which runs belong together
+      // would mean two copies of the rule — one of them wrong after a reload.
+      message.batch = batch;
       runLabel = '';
+      runProfile = '';
       progress = { total: 0, completed: 0, ok: 0, failed: 0 };
       break;
     default:
@@ -104,6 +149,9 @@ export const runStatus = () => ({
   pathName: runLabel,
   ...progress,
   lastRun,
+  // The chain in progress until it has something in it, then the one before it: a
+  // page loaded during the first run of the night should still show last night's.
+  batch: batch.length ? batch : lastBatch,
 });
 
 /**

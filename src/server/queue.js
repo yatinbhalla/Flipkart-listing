@@ -130,5 +130,11 @@ export async function drain() {
   } finally {
     draining = false;
     announce();
+    // The browser is idle and nothing is waiting: whatever has been listing since the
+    // last time this was true is one night's work, and it is finished. Said out loud
+    // because only this function knows it — a run cannot tell whether another is
+    // about to follow it, and guessing from the queue's depth at the moment a run
+    // ends gets it wrong by one job either way. The final report is cut here.
+    broadcast({ type: 'event', event: 'queue-drained' });
   }
 }

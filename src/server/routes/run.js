@@ -281,11 +281,29 @@ export async function runQueuedJob(job) {
     // unexpected throw included.
     if (res.error) {
       broadcast({ type: 'error', text: `${job.pathName}: ${res.error}` });
-      broadcast({ type: 'event', event: 'run-finished', pathName: job.pathName, done: [], failed: [], report: [] });
+      // The reason travels with the event: it is what the end-of-queue report shows
+      // against a path that never started.
+      broadcast({
+        type: 'event',
+        event: 'run-finished',
+        pathName: job.pathName,
+        done: [],
+        failed: [],
+        report: [],
+        error: res.error,
+      });
     }
   } catch (err) {
     broadcast({ type: 'error', text: `${job.pathName}: ${err.message}` });
-    broadcast({ type: 'event', event: 'run-finished', pathName: job.pathName, done: [], failed: [], report: [] });
+    broadcast({
+      type: 'event',
+      event: 'run-finished',
+      pathName: job.pathName,
+      done: [],
+      failed: [],
+      report: [],
+      error: err.message,
+    });
   } finally {
     clearActiveRun();
   }
