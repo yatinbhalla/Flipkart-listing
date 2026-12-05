@@ -1,0 +1,82 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Meesho product details — dimensions fixture</title>
+  </head>
+  <body>
+    <!--
+      Baby Blanket's measurement boxes as the form carries them now: the parcel's
+      Product Length and Product Breadth, and the blanket's own Length Size and Width
+      Size. Every one of them mandatory, and the last two conjured onto the form by
+      the Size answer rather than present from the start.
+
+      Only as much MUI as the filler touches: a click opens a [role="listbox"] of
+      options, clicking an option writes the value back. Enough to tell "filled it"
+      from "picked the first box it found and moved on", which is what cost a night.
+
+      Served from a file:// URL by tools/check-meesho-dimensions.mjs. Nothing here
+      talks to Meesho.
+    -->
+    <div id="form">
+      <label>Product Length* (INCH)<input id="product_length" readonly /></label>
+      <label>Product Breadth* (INCH)<input id="product_breadth" readonly /></label>
+      <label>Product Height* (INCH)<input id="product_height" readonly /></label>
+      <label>Product Unit*<input id="product_unit" readonly /></label>
+      <label>Size*<input id="size" readonly /></label>
+      <div id="revealed"></div>
+    </div>
+
+    <script>
+      const INCHES = Array.from({ length: 80 }, (_, i) => String(i + 1));
+      const OPTIONS = {
+        product_length: INCHES,
+        product_breadth: INCHES,
+        product_height: ['0', '0.5', '1'],
+        product_unit: ['Inch', 'Cm'],
+        size: ['Crib', 'Single', 'Double'],
+        length_size: INCHES,
+        width_size: INCHES,
+      };
+
+      // Nothing is revealed until the size is answered — the trap the second pass is
+      // for. window.__bothFromTheStart makes them present all along instead, which is
+      // the other way the pair can show up.
+      function reveal() {
+        if (document.getElementById('length_size')) return;
+        document.getElementById('revealed').innerHTML =
+          '<label>Length Size* (INCH)<input id="length_size" readonly /></label>' +
+          '<label>Width Size* (INCH)<input id="width_size" readonly /></label>';
+        wire();
+      }
+
+      function wire() {
+        for (const input of document.querySelectorAll('input')) {
+          if (input.dataset.wired) continue;
+          input.dataset.wired = '1';
+          input.addEventListener('click', () => {
+            for (const open of document.querySelectorAll('[role="listbox"]')) open.remove();
+            const list = document.createElement('ul');
+            list.setAttribute('role', 'listbox');
+            list.className = 'MuiMenu-list';
+            for (const value of OPTIONS[input.id] || []) {
+              const li = document.createElement('li');
+              li.setAttribute('role', 'option');
+              li.textContent = value;
+              li.addEventListener('click', () => {
+                input.value = value;
+                list.remove();
+                if (input.id === 'size') reveal();
+              });
+              list.appendChild(li);
+            }
+            document.body.appendChild(list);
+          });
+        }
+      }
+
+      wire();
+      if (window.__bothFromTheStart) reveal();
+    </script>
+  </body>
+</html>

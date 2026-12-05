@@ -25,6 +25,11 @@ const SEARCH_BOX = 'input.MuiInputBase-input.MuiInputBase-inputAdornedStart';
  * exist until the size row has been created, so "the field is absent" can never be
  * read as "the field is not required" — Meesho will still refuse the submit with
  * "Mandatory field, Please provide Length Size".
+ *
+ * Nor can one of a pair being present be read as the other being absent. Baby
+ * Blanket now carries all four: Product Length and Product Breadth for the parcel,
+ * Length Size and Width Size for the blanket, every one of them mandatory. They are
+ * all filled — see byCandidates — and read back before the submit.
  */
 const ID_CANDIDATES = {
   netQuantity: ['#multipack', '#pack_of'],
@@ -34,6 +39,25 @@ const ID_CANDIDATES = {
   // categories call it color. Picking by one id alone leaves the other unfilled.
   colour: ['#color', '#primary_color'],
 };
+
+/**
+ * The product's measurements, into every box this category has for them.
+ *
+ * Called twice per product on purpose — see the second call in fillProduct for
+ * why once was not enough.
+ */
+export async function fillMeasurements(f, M = {}, variant) {
+  await f.byCandidates(
+    ID_CANDIDATES.length,
+    M.lengthInches ?? inchOptions(variant.sizeInches.length),
+    'product length',
+  );
+  await f.byCandidates(
+    ID_CANDIDATES.breadth,
+    M.widthInches ?? inchOptions(variant.sizeInches.width),
+    'product breadth',
+  );
+}
 
 /**
  * The dimension values to try, exact first. Baby Blanket's "Length Size* (INCH)" and
@@ -283,16 +307,32 @@ export function createFiller(page, log) {
     problems.push(`${what} would not hold`);
   }
 
-  /** First id that exists wins; a dropdown that will not open is typed into instead. */
+  /**
+   * Every id of the group this category has — not the first that answers. A
+   * dropdown that will not open is typed into instead.
+   *
+   * It used to stop at the first, on the reading that the ids are one attribute
+   * under different names in different categories. Baby Blanket now carries both:
+   * Product Length (#product_length, the parcel) and Length Size (#length_size, the
+   * blanket). Filling the parcel and calling it done left the blanket's own
+   * measurement empty, and Meesho refused all fifteen listings of a night with
+   * "Mandatory field, Please provide Length Size" — having logged, truthfully,
+   * "picked product length (#product_length) = 48" on every one of them.
+   *
+   * Filling both is safe where the ids really are the same attribute twice over:
+   * the same value goes in either way.
+   */
   async function byCandidates(keys, value, what) {
+    let found = false;
     for (const sel of keys) {
       if (!(await has(sel))) continue;
+      found = true;
       const before = problems.length;
-      if ((await pick(sel, value, `${what} (${sel})`)) !== null) return;
+      if ((await pick(sel, value, `${what} (${sel})`)) !== null) continue;
       problems.length = before;
-      return type(sel, value, `${what} (${sel}, typed)`);
+      await type(sel, value, `${what} (${sel}, typed)`);
     }
-    log(`  ${what}: no known id in this category`);
+    if (!found) log(`  ${what}: no known id in this category`);
   }
 
   return { problems, has, type, pick, typeVerified, byCandidates };
@@ -400,7 +440,37 @@ async function readBack(page, { meesho: M, variant, sku }) {
     const got = await page.locator(sel).first().inputValue().catch(() => '?');
     if (got !== String(want)) out.push(`${what} drifted to "${got}"`);
   }
+
+  out.push(...(await emptyMeasurements(page)));
   return out;
+}
+
+/**
+ * Measurement boxes this form has and has left empty.
+ *
+ * Meesho does not say which fields it wants until the submit, and it wants both of
+ * Baby Blanket's pairs — the parcel's Product Length and the blanket's own Length
+ * Size. Only one of each was being filled, so fifteen listings were refused one by
+ * one over a field the log had reported as picked, and the night produced fifteen
+ * drafts and nothing live. Checked here, the catalog stops as a draft naming the
+ * empty box, on the first listing rather than the fifteenth.
+ *
+ * Counted before it is read: inputValue waits for an element, and a category
+ * without these ids would otherwise pay a timeout for each of them, per product.
+ */
+export async function emptyMeasurements(page) {
+  const empty = [];
+  for (const [sel, what] of [
+    ['#product_length', 'Product Length'],
+    ['#product_breadth', 'Product Breadth'],
+    ['#length_size', 'Length Size'],
+    ['#width_size', 'Width Size'],
+  ]) {
+    if ((await page.locator(sel).count()) === 0) continue;
+    const got = await page.locator(sel).first().inputValue({ timeout: 5000 }).catch(() => null);
+    if (got !== null && !String(got).trim()) empty.push(`${what} (${sel}) is empty`);
+  }
+  return empty;
 }
 
 /**
@@ -607,8 +677,8 @@ async function fillProduct(page, f, { meesho: M, variant, sku, extras }, log, ph
   // A path can state its Meesho size outright. The 85 cm dohar is 33.5 inch, which
   // Baby Blanket's whole-inch list does not carry, and trying 33.5 before falling back
   // left the size row empty on some listings of a batch — so those paths say 34.
-  await f.byCandidates(ID_CANDIDATES.length, M.lengthInches ?? inchOptions(variant.sizeInches.length), 'product length');
-  await f.byCandidates(ID_CANDIDATES.breadth, M.widthInches ?? inchOptions(variant.sizeInches.width), 'product breadth');
+  const dimensions = () => fillMeasurements(f, M, variant);
+  await dimensions();
   await f.pick('#product_height', ['0', '0.5'], 'product height');
   await f.pick('#product_unit', 'Inch', 'product unit');
 
@@ -627,6 +697,16 @@ async function fillProduct(page, f, { meesho: M, variant, sku, extras }, log, ph
     );
     f.problems.length = before;
   }
+
+  // Again, now that the size is set.
+  //
+  // A field that does not exist yet cannot be filled, and on Baby Blanket the size
+  // is what brings Length Size and Width Size onto the form — picked here, two
+  // steps after the dimensions were filled. The first pass catches the categories
+  // whose fields are there from the start; this one catches the fields that an
+  // answer further down the form conjures up. Anything already filled reads back as
+  // "(already)" and costs a glance.
+  await dimensions();
 
   // `#weight` is the product's own weight on most categories, but on Kids Clothing
   // Set it is the size row's baby-weight band ("3-5"), so a path can say which.

@@ -306,7 +306,7 @@ selectors cannot drive all three. Proven by listing one product in each.
 | Attribute | Table Cloths / Wall Decor | Baby Blanket |
 |---|---|---|
 | Net Quantity | `#multipack` | `#pack_of` |
-| Length / Breadth | `#product_length` / `#product_breadth` | `#length_size` / `#width_size` |
+| Length / Breadth | `#product_length` / `#product_breadth` | **both pairs** — see below |
 
 `#length_size` and `#width_size` do not exist until the size row is created, so a
 field inventory taken earlier in the form will not list them. "Field absent"
@@ -314,9 +314,25 @@ therefore never means "field not required" — Baby Blanket reported *Mandatory
 field, Please provide Length Size* for a field that was not on the page when the
 form first loaded.
 
-Baby Blanket also has no material, pattern, product unit, weight or weight unit at
-all, and its Product Details "Size" carries no asterisk — optional, unlike the
-Table Cloths one which wants "40x60 Inch".
+**Baby Blanket now carries all four (2026-12-05).** The category used to have the
+size-row pair alone; it has since gained `#product_length`, `#product_breadth`,
+`#product_unit` and a Size that comes up empty and has to be answered. Every one of
+the four measurements is mandatory, and answering Size is what brings the size-row
+pair onto the form — after the point where the driver used to fill measurements.
+
+Nor can one of a pair being present be read as the other being absent. The driver
+filled `#product_length` = 48, logged it truthfully, and stopped there; Meesho
+refused all fifteen listings of the night of 2026-12-04 with *Mandatory field,
+Please provide Length Size | Please provide Width Size*. It now fills every id the
+category has, measures again once the size is answered, and reads the boxes back
+before submitting — an empty one stops the catalog as a draft naming the field,
+rather than spending a night finding out one listing at a time.
+`tools/check-meesho-dimensions.mjs` holds the whole story as checks.
+
+Baby Blanket also has no material, pattern, weight or weight unit at all. It had no
+product unit either and its Product Details "Size" carried no asterisk; both have
+since appeared — the paths now name `meesho.size` ("Crib") outright, and answering
+it is what reveals Length Size and Width Size.
 
 Product Weight is `#weight` on Table Cloths, Wall Decor and Appliance Cover but
 `#product_weight` on Pooja Mats and Fridge Cover, where it is required. Reading only
