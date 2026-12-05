@@ -34,11 +34,35 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 
 export function broadcast(message) {
   track(message);
+  remember(message);
   const payload = JSON.stringify(message);
   wss.clients.forEach((client) => {
     if (client.readyState === 1) client.send(payload);
   });
   keepLog(message);
+}
+
+/**
+ * The last few hundred log lines, for a page that was not here when they went out.
+ *
+ * The Activity panel only ever held what arrived while that tab was open, so a
+ * refresh — or a second tab, or a laptop opened in the morning — came up to
+ * "Nothing yet." over a run that had been talking all night. The lines were on disk
+ * the whole time and in nobody's screen.
+ *
+ * Kept in memory rather than read back from the day's file: the file is a day long
+ * and what a page needs is the last screenful, and a run that a restart interrupted
+ * is not going anyway.
+ */
+const RECENT_CAP = 400;
+const recent = [];
+
+function remember(message) {
+  // Events are state, and state is handed over whole on connect by run-state. Only
+  // the lines are a history — replaying events would re-fire the page's handlers.
+  if (!message || message.type === 'event') return;
+  recent.push({ ...message, at: new Date().toISOString() });
+  if (recent.length > RECENT_CAP) recent.splice(0, recent.length - RECENT_CAP);
 }
 
 /**
@@ -175,6 +199,9 @@ function keepLog(message) {
 wss.on('connection', (ws) => {
   // To this socket alone: the other tabs have been connected all along and do not
   // need telling, and the state is what the new one is missing, not what happened.
+  // What it missed, then where things stand. In that order, so the state is the
+  // last word: a page that opens mid-run reads the night so far and then the bar.
+  if (recent.length) ws.send(JSON.stringify({ type: 'history', lines: recent }));
   ws.send(JSON.stringify({ type: 'info', text: 'Connected to ListOnce.' }));
   ws.send(JSON.stringify({ type: 'event', event: 'run-state', ...runStatus() }));
 });

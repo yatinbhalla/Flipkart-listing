@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
+/** Lines carry the server's own time; one that does not is being heard live. */
+const stamp = (line) => ({ ...line, at: line.at ? new Date(line.at) : new Date() });
+
 /**
  * Live log feed from the server. Reconnects on drop so a server restart during a
- * long Playwright run doesn't leave the UI silently dead.
+ * long Playwright run doesn't leave the UI silently dead, and asks for what it
+ * missed on every connect so a refresh is not an amnesia.
  */
 export function useWebSocket() {
   const [lines, setLines] = useState([]);
@@ -23,7 +27,15 @@ export function useWebSocket() {
           setEvents((prev) => ({ ...prev, [data.event]: data }));
           return;
         }
-        setLines((prev) => [...prev.slice(-400), { ...data, at: new Date() }]);
+        // What the server said before this page was listening. Sent once, on
+        // connect, so a refresh mid-run comes up with the run's own words in it
+        // rather than "Nothing yet." — and a reconnect to a server that has
+        // forgotten (it was restarted) leaves what is on screen alone.
+        if (data.type === 'history') {
+          setLines((prev) => (data.lines?.length ? data.lines.map(stamp) : prev));
+          return;
+        }
+        setLines((prev) => [...prev.slice(-400), stamp(data)]);
       };
 
       ws.onclose = () => {

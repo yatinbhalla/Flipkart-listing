@@ -10,6 +10,7 @@ import ProductPicker from './components/ProductPicker.jsx';
 import ArchivedPaths from './components/ArchivedPaths.jsx';
 import QueuePanel from './components/QueuePanel.jsx';
 import RunReport from './components/RunReport.jsx';
+import RunProgress from './components/RunProgress.jsx';
 import ProfilePicker from './components/ProfilePicker.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
 
@@ -116,9 +117,11 @@ export default function App() {
     if (!events['run-started']) return;
     setRunning(true);
     setRunningPath(events['run-started'].pathName || '');
-    // The run that is starting will write its own report; the old one would only be
-    // read as this one's.
-    setLastRun(null);
+    // The report of the stretch before this one is deliberately left up. It is
+    // dated, the server keeps it for exactly as long, and a page opened during the
+    // first run of a new chain would otherwise have nothing to show for last night.
+    // It is replaced wholesale by this chain's own report when the first run of it
+    // finishes.
   }, [events['run-started']]);
 
   useEffect(() => {
@@ -384,6 +387,7 @@ export default function App() {
           </div>
 
           <aside className="space-y-4">
+            <RunProgress running={running} pathName={runningPath} progress={progress} />
             <RunReport runs={runs} onDismiss={() => setRuns([])} />
             <QueuePanel
               jobs={queue}
@@ -398,7 +402,10 @@ export default function App() {
               }
             />
             <LiveLog lines={lines} onClear={clear} />
-            {events.tabs && (
+            {/* Only while a run is going. These counts belong to the run that filled
+                them, and Meesho runs never send them — so left up afterwards the
+                panel reads as live progress of a listing that finished hours ago. */}
+            {running && events.tabs && (
               <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
                 <h3 className="mb-2 text-sm font-semibold">Tab status</h3>
                 {Object.entries(events.tabs.states).map(([name, s]) => (
