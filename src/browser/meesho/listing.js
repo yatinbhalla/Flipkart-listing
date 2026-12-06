@@ -47,14 +47,16 @@ const ID_CANDIDATES = {
  * why once was not enough.
  */
 export async function fillMeasurements(f, M = {}, variant) {
+  // `length` / `width` are in M.productUnit; the older `lengthInches` / `widthInches`
+  // are inches, which is what every path meant before the unit could be chosen.
   await f.byCandidates(
     ID_CANDIDATES.length,
-    M.lengthInches ?? inchOptions(variant.sizeInches.length),
+    M.length ?? M.lengthInches ?? inchOptions(variant.sizeInches.length),
     'product length',
   );
   await f.byCandidates(
     ID_CANDIDATES.breadth,
-    M.widthInches ?? inchOptions(variant.sizeInches.width),
+    M.width ?? M.widthInches ?? inchOptions(variant.sizeInches.width),
     'product breadth',
   );
 }
@@ -680,7 +682,9 @@ async function fillProduct(page, f, { meesho: M, variant, sku, extras }, log, ph
   const dimensions = () => fillMeasurements(f, M, variant);
   await dimensions();
   await f.pick('#product_height', ['0', '0.5'], 'product height');
-  await f.pick('#product_unit', 'Inch', 'product unit');
+  // The dimension lists stop at 100, so a 10 m shelf liner roll (394 inch) cannot be
+  // stated in inches at all; such a path gives its measurements in feet and says so.
+  await f.pick('#product_unit', M.productUnit || 'Inch', 'product unit');
 
   // Product Details > Size is the Free Size column on Baby Blanket (already set,
   // and clicking it opens nothing) and a product size on Table Cloths. It carries no

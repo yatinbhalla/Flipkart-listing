@@ -33,6 +33,7 @@ Catalogues saved 2026-10-12: Flipkart 3,954 verticals, Shopsy 1,600, Meesho 3,78
 | Kitchen apron (quilted, floral print) | Home & Kitchen Accessories / Kitchen & Table Linen / Apron `#2785` | Shopsy / Kitchen & Table Linen / Shopsy Apron `#5375` | Home & Kitchen > Home Furnishings > Kitchen Linens > Aprons `#13342` |
 | Prayer kit | Home Decor / Festival Supplies / Prayer Kit `#1746` | Shopsy / Festival Supplies / Shopsy Prayer Kit | (not mapped yet) |
 | Fridge top cover (quilted, with side pockets) | Home & Kitchen Accessories / Appliance Accessories / Appliance Cover `#50` (Type: Refrigerator; variant axis Color only) | Shopsy / Appliance Accessories / Shopsy Appliance Cover `#5387` (variant axis Brand Color only, so variants carry `shopsyAxis`) | Home & Kitchen > Home Furnishings > Appliance Cover > Appliance Cover `#12803` (Type: Fridge Cover). Not Home Decor > Appliance Covers > Fridge Cover `#13586`: its required Set offers only combos |
+| Shelf liner / placemat roll (printed PVC, 18 inch x 5 m or 10 m) | Home & Kitchen Accessories / Kitchen & Table Linen / Table Placemat `#2793` (variant axis Color only) | Shopsy / Kitchen & Table Linen / Shopsy Table Placemat `#5566` | Home & Kitchen > Home Furnishings > Kitchen Linens > Place Mats `#13341` |
 
 `#n` is the portal's own vertical or category id, from the saved catalogues.
 
@@ -117,3 +118,29 @@ pairs): a plush flannel baby blanket, 29 x 48 inch, with one corner sewn into a 
 Both Flipkart and Shopsy schemas were re-read on 2026-11-22. The field sets had not
 changed since September, but the old option lists were cut at 60 (no India in Country
 Of Origin), and Flipkart's Type list has since gained Flannel Blanket.
+
+## Shelf liner / placemat roll: why these verticals
+
+Checked 2026-12-06 for the SL_* products (`F:\Flipkart\SL`): six printed PVC
+designs, each sold as an 18 inch wide roll in 5 m (`SL_5_<code>`) and 10 m
+(`SL_<code>`). The seller's own infographics call it "Shelf Cover / Placemat".
+
+- **None of the storefronts has a shelf liner vertical.** Flipkart's catalogue has
+  Trunk & Mat Liners (cars, pets) and Baking Mat Liner; Meesho has nothing under
+  Racks, Shelves & Drawers that is a liner.
+- **Flipkart: Table Placemat under Kitchen & Table Linen**, the branch the table
+  covers and aprons already use (the Living Room Furnishing twin `#3200` was not
+  used). Its form fits: Shape Rectangular, Material PVC, Pattern, Pack of, and
+  Width/Height in cm, which take the roll's 46 cm and 500/1000 cm.
+- **Its only variant axis is Color**, read off the live Variant tab with
+  `tools/flipkart-variant-axes.mjs`. A 5 m and a 10 m roll of one design are
+  therefore not variants of each other on Flipkart.
+- **Shopsy: Shopsy Table Placemat**, the twin. Same fields; Items Included is Sales
+  Package.
+- **Meesho: Kitchen Linens > Place Mats.** Offers GST 18, HSN 392410, PVC and the
+  generic name Place Mats. Schemas: `TABLE_PLACEMAT_SCHEMA.json`, its `SHOPSY_`
+  twin and `MEESHO_PLACE_MATS_SCHEMA.json`.
+- **Design variations do fit Flipkart.** The all-design 10 m and 5 m variations vary
+  by Color, one listed colour per design: Dark Blue (circles, the parent), Grey
+  (geometric), Blue (daisy), Multicolor (flower check), Orange (fruit print), Pink
+  (floral). Shopsy has no Color axis, so those two are Flipkart + Meesho.

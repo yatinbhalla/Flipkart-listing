@@ -34,6 +34,8 @@ const SHOPSY_VERTICAL = {
   'Apron': 'Shopsy / Kitchen & Table Linen / Shopsy Apron',
   // Same branch name on both storefronts. Discovered live on 2026-10-17.
   'Appliance Cover': 'Shopsy / Appliance Accessories / Shopsy Appliance Cover',
+  // Same branch name on both storefronts. Discovered live on 2026-12-06.
+  'Table Placemat': 'Shopsy / Kitchen & Table Linen / Shopsy Table Placemat',
 };
 
 /** What the vertical is called on `partner`. */
@@ -224,6 +226,19 @@ const SHOPSY_FIELDS = {
       'Covered in Warranty',
       'Not Covered in Warranty',
     ],
+    retype: {},
+    substitute: {},
+    move: {},
+  },
+  /**
+   * Discovered on both storefronts 2026-12-06 — see content/TABLE_PLACEMAT_SCHEMA.json
+   * and its SHOPSY_ twin. The two forms carry the same attributes on the same tabs
+   * with the same option lists; only Items Included is renamed. Shopsy's Material
+   * list lacks Ethylene-Vinyl Acetate, a value no path uses.
+   */
+  'Table Placemat': {
+    rename: { 'Items Included': 'Sales Package' },
+    drop: [],
     retype: {},
     substitute: {},
     move: {},

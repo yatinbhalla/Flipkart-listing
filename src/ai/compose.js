@@ -211,6 +211,29 @@ export function vocabulary(path, v) {
       check: 'the width of your own fridge top',
     };
   }
+  // A PVC shelf liner roll is sold under Table Placemat because that is the nearest
+  // vertical on all three storefronts, but it is not a placemat first: it is a
+  // continuous roll cut to length to line shelves, drawers and cabinets. Falling
+  // through to the default would call it a table cover and send the buyer to check
+  // their table instead of their shelf depth.
+  if (leaf === 'Table Placemat') {
+    return {
+      noun: 'shelf liner roll',
+      nouns: ['shelf liner roll', 'shelf cover roll', 'placemat roll', 'drawer and shelf liner'],
+      // The keyword bank takes the first four words of each as "<noun> that …", so
+      // each one has to make sense cut off there.
+      does: [
+        'keeps kitchen shelves clean of crumbs, spills and scratches',
+        'covers wardrobe and almirah shelves, cut to length with scissors',
+        'wipes clean in seconds with a damp cloth',
+        'doubles as dining placemats or a runner once cut to size',
+      ],
+      where: ['kitchen shelf', 'wardrobe shelf', 'kitchen drawer', 'cupboard', 'dining table', 'study table'],
+      detail: list(v.design).join(' and ').toLowerCase() || list(v.pattern).join(' and ').toLowerCase() || 'printed design',
+      mount: '',
+      check: 'the depth of your shelves',
+    };
+  }
   // A hooded baby towel is filed under the same Bath Towels vertical as an adult
   // towel, so the vertical cannot tell them apart — and the vertical here is a full
   // category path, which matches none of the bare leaf names below. Identify it by
@@ -353,7 +376,8 @@ function parts(path, v) {
     pack,
     // A size that is not a measurement cannot be measured: these paths record
     // "0-6 Months" where the rest record "40x60 inch".
-    sizeVerb: /\d\s*[x×]\s*\d/.test(size) ? 'measures' : 'comes in size',
+    // "18 inch x 10 m" is a measurement too, with its units written between.
+    sizeVerb: /\d\s*(inch|cm|m)?\s*[x×]\s*\d/i.test(size) ? 'measures' : 'comes in size',
     pieces: contents.pieces,
     isSet: contents.isSet,
     // A five-piece set is not a pack of five: a pack is five of one thing, a set is
