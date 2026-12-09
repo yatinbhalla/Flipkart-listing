@@ -891,7 +891,7 @@ export async function fillVariants(
     for (const v of variants.slice(1)) {
       const at = onRow.get(v.sku);
       if (at === undefined) wrong.push(`${v.sku} is on no row`);
-      else if (V.axisText(at) !== V.axisText(v.axisValue)) {
+      else if (!V.sameAxisValue(at, v.axisValue)) {
         wrong.push(`${v.sku} (${v.axisValue}) is on the "${at}" row`);
       }
     }

@@ -34,6 +34,7 @@ Catalogues saved 2026-10-12: Flipkart 3,954 verticals, Shopsy 1,600, Meesho 3,78
 | Prayer kit | Home Decor / Festival Supplies / Prayer Kit `#1746` | Shopsy / Festival Supplies / Shopsy Prayer Kit | (not mapped yet) |
 | Fridge top cover (quilted, with side pockets) | Home & Kitchen Accessories / Appliance Accessories / Appliance Cover `#50` (Type: Refrigerator; variant axis Color only) | Shopsy / Appliance Accessories / Shopsy Appliance Cover `#5387` (variant axis Brand Color only, so variants carry `shopsyAxis`) | Home & Kitchen > Home Furnishings > Appliance Cover > Appliance Cover `#12803` (Type: Fridge Cover). Not Home Decor > Appliance Covers > Fridge Cover `#13586`: its required Set offers only combos |
 | Shelf liner / placemat roll (printed PVC, 18 inch x 5 m or 10 m) | Home & Kitchen Accessories / Kitchen & Table Linen / Table Placemat `#2793` (variant axis Color only) | Shopsy / Kitchen & Table Linen / Shopsy Table Placemat `#5566` | Home & Kitchen > Home Furnishings > Kitchen Linens > Place Mats `#13341` |
+| Placemat (golden flower shape, PVC, 15 x 15 inch, pack of 1 / 2 / 6) | Home & Kitchen Accessories / Kitchen & Table Linen / Table Placemat `#2793` (variant axis Color only, so packs are separate listings) | Shopsy / Kitchen & Table Linen / Shopsy Table Placemat `#5566` (variant axis Pack of) | Home & Kitchen > Home Furnishings > Kitchen Linens > Place Mats `#13341` (Net Quantity carries the pack) |
 
 `#n` is the portal's own vertical or category id, from the saved catalogues.
 
@@ -144,3 +145,19 @@ designs, each sold as an 18 inch wide roll in 5 m (`SL_5_<code>`) and 10 m
   by Color, one listed colour per design: Dark Blue (circles, the parent), Grey
   (geometric), Blue (daisy), Multicolor (flower check), Orange (fruit print), Pink
   (floral). Shopsy has no Color axis, so those two are Flipkart + Meesho.
+
+## Placemat: why these verticals
+
+Checked 2026-12-08 for the PM_* products (`F:\Flipkart\PM`): one golden, flower-shaped
+PVC mat, 15 x 15 inch, sold as `PM_1_GF`, `PM_2_GF` and `PM_6_GF`.
+
+- **This is what the verticals are for**, so it uses the same three as the shelf liner.
+  Shape Round (there is no flower or scalloped option), Color Gold, Material PVC,
+  Pattern Floral, Diameter 15 inch, HSN 392410, GST 18.
+- **A pack variation cannot go on Flipkart.** Table Placemat sits in two branches,
+  Kitchen & Table Linen `#2793` and Living Room Furnishing `#3200`. Both were probed
+  and both offer Color as the only axis. Pack of is not a column of the variant matrix
+  either, so a pack hidden behind a made-up colour would go live as the parent's
+  Pack of 1.
+- **Shopsy's axis is Pack of**, so the 1 + 2 + 6 variation fits there, and on Meesho,
+  where each pack is its own product in one catalogue.

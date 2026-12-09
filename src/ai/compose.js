@@ -211,6 +211,30 @@ export function vocabulary(path, v) {
       check: 'the width of your own fridge top',
     };
   }
+  // An actual placemat: one shaped mat per place setting, sold singly or in packs.
+  // It shares its vertical with the shelf liner rolls below, so the vertical alone
+  // would call a flower-shaped dining mat a roll to be cut with scissors.
+  if (leaf === 'Table Placemat' && !/shelf|liner|\broll\b/i.test(`${path.name} ${path.productType}`)) {
+    return {
+      noun: 'placemat',
+      nouns: ['placemat', 'table placemat', 'dining table mat', 'decorative table mat'],
+      // Cut to four words for the keyword bank, as below.
+      does: [
+        'protects the table top from scratches, crumbs and small spills',
+        'dresses up dining tables for guests and everyday meals',
+        'wipes clean in seconds with a damp cloth',
+        'brightens a bedside table under a lamp, vase or showpiece',
+      ],
+      where: ['dining table', 'bedside table', 'stool', 'sofa side table', 'centre table', 'console table'],
+      detail: list(v.design).join(' and ').toLowerCase() || list(v.pattern).join(' and ').toLowerCase() || 'decorative design',
+      mount: '',
+      check: 'the table or stool you have in mind',
+      // The packs differ in nothing but their count, so every title has to say it,
+      // and nothing here goes in the wash.
+      packInTitle: true,
+      packReason: 'so the places at your table match',
+    };
+  }
   // A PVC shelf liner roll is sold under Table Placemat because that is the nearest
   // vertical on all three storefronts, but it is not a placemat first: it is a
   // continuous roll cut to length to line shelves, drawers and cabinets. Falling
@@ -419,10 +443,14 @@ function title(p, i) {
     () => `${c} ${noun} in ${m}, ${size}`,
     () => `${size} ${m} ${noun} in ${c}`,
   ];
-  return pickAt(shapes, i)()
+  const built = pickAt(shapes, i)()
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+,/g, ',')
-    .trim();
+    .trim()
+    .replace(/,$/, '');
+  return vocab.packInTitle && p.pack > 1 && !built.includes(packPhrase)
+    ? `${built} (${packPhrase})`
+    : built;
 }
 
 /** The body: an opening angle, what it does, where it suits, then care. */
@@ -455,7 +483,7 @@ function description(p, i) {
     p.isSet
       ? `Supplied as a ${p.packPhrase} — ${listWords(p.pieces)}.`
       : pack > 1
-        ? `Supplied as a ${p.packPhrase}, so a second one is ready when the first is in the wash.`
+        ? `Supplied as a ${p.packPhrase}, ${vocab.packReason || 'so a second one is ready when the first is in the wash'}.`
         : `Supplied as a single piece.`,
     `Weighs about ${p.weightGrams || '150'} g, so it handles and stores easily.`,
     `The ${size} size is the one to check against ${vocab.check || 'your own'} before ordering.`,

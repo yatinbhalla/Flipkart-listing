@@ -612,7 +612,8 @@ export async function selectVariantImageTarget(page, value) {
   // substring. "White" as a substring found "Off White, 1" first on the crochet table
   // covers (2026-11-01): White's photos landed on Off White, Off White's then replaced
   // them, and White went out with none, which blocks Send to QC without a word.
-  const esc = want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A pack size is named with its unit there ("Units - 2"), hence countPattern.
+  const esc = countPattern(want) || want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const exact = page
     .locator('[class*=SideMenuItem]')
     .filter({ has: page.locator(`[class*=SideMenuItemText]:text-is("${want}")`) })
@@ -812,6 +813,24 @@ export function axisText(value) {
     .replace(/\s*(?:&|,|\+)\s*/g, ' & ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * A count the portal dresses up with its unit: Pack of 2 is typed as "2" and can be
+ * shown as "2 Units", "Units : 2" or "Units - 2". The whole text has to be that one
+ * number and its unit, so 2 never matches 12 or "2 & 6". Null for anything else.
+ */
+const UNITS = '(?:units?|packs?|pieces?|pcs?)';
+export function countPattern(value) {
+  const n = String(value ?? '').trim();
+  return /^\d+$/.test(n) ? `(?:${UNITS}\\s*[-:]?\\s*)?${n}(?:\\s*${UNITS})?` : null;
+}
+
+/** Is what the matrix shows the axis value that was typed? */
+export function sameAxisValue(shown, typed) {
+  if (axisText(shown) === axisText(typed)) return true;
+  const count = countPattern(typed);
+  return Boolean(count) && new RegExp(`^${count}$`).test(axisText(shown));
 }
 
 /**

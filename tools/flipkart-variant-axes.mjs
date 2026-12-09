@@ -11,7 +11,10 @@
  * listing from a path and stops at the Variant tab. Nothing is submitted, and the
  * SKU is a fixed probe value rather than one taken from the ledger.
  *
- * Run: node tools/flipkart-variant-axes.mjs <pathId> [partner]
+ * Run: node tools/flipkart-variant-axes.mjs <pathId> [partner] [verticalPath]
+ *
+ * `verticalPath` probes another branch with the same path's data, e.g. the second
+ * place Flipkart files the same vertical.
  */
 import fs from 'fs/promises';
 import { getSession } from '../src/browser/session.js';
@@ -19,9 +22,9 @@ import * as F from '../src/browser/form.js';
 import * as L from '../src/browser/listing.js';
 import { getPath, sharedImagePaths, resolveVariant } from '../src/server/store.js';
 
-const [, , pathId, partner = 'flipkart'] = process.argv;
+const [, , pathId, partner = 'flipkart', otherVertical] = process.argv;
 if (!pathId) {
-  console.error('usage: node tools/flipkart-variant-axes.mjs <pathId> [partner]');
+  console.error('usage: node tools/flipkart-variant-axes.mjs <pathId> [partner] [verticalPath]');
   process.exit(1);
 }
 const log = (t) => console.log(t);
@@ -43,7 +46,8 @@ log(`probe SKU: ${parent.sku} (not written to the ledger)`);
 Object.assign(parent, cfg.variants[0].copyPool?.[0] || cfg.variants[0].copy || {});
 
 const { page } = await getSession(log);
-const vertical = partner === 'shopsy' ? cfg.shopsyVerticalPath || cfg.vertical : cfg.vertical;
+const vertical =
+  otherVertical || (partner === 'shopsy' ? cfg.shopsyVerticalPath || cfg.vertical : cfg.vertical);
 await L.selectVertical(page, vertical, log, { partner });
 await L.selectBrand(page, cfg.brand, log);
 await L.uploadImages(page, [front, ...shared], log);
