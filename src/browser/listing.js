@@ -242,6 +242,36 @@ export async function selectVertical(page, verticalLabel, log, { partner = 'flip
       };
       await openSuggestions();
 
+      // The switch can read right while the catalogue behind it is the other
+      // storefront's: after a Shopsy run, a Flipkart run's switch showed FLIPKART
+      // checked and the typeahead offered only "Shopsy / …" rows, so the listing
+      // failed with "no suggestion matched". When every row comes from the wrong
+      // storefront, re-toggle the switch so the catalogue is fetched again, then
+      // search again.
+      const fromShopsy = (t) => /^\s*shopsy\s*\//i.test(t);
+      const wrongCatalogue = (list) =>
+        list.length > 0 && (onShopsy ? !list.some(fromShopsy) : list.every(fromShopsy));
+      for (let retry = 1; retry <= 2; retry++) {
+        const offered = await rows.allInnerTexts().catch(() => []);
+        if (!wrongCatalogue(offered)) break;
+        const want = onShopsy ? 'SHOPSY' : 'FLIPKART';
+        log(
+          `The suggestions are from the ${onShopsy ? 'Flipkart' : 'Shopsy'} catalogue although ` +
+            `${want} is selected — re-toggling the switch (${retry}/2)…`,
+        );
+        const toggle = (name) =>
+          page
+            .locator(`#partner-context-segmented-control label:has(input[name="${name}"])`)
+            .click({ timeout: 15000 })
+            .catch(() => {});
+        await search.fill('').catch(() => {});
+        await toggle(onShopsy ? 'FLIPKART' : 'SHOPSY');
+        await page.waitForTimeout(2500);
+        await toggle(want);
+        await page.waitForTimeout(3500);
+        await openSuggestions();
+      }
+
       // Normalise separators and spacing so a stored path matches however Flipkart
       // happens to space its own — " / " against "/" is not a difference worth
       // failing a run over.
