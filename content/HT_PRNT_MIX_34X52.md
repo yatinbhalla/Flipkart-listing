@@ -6,7 +6,7 @@ Reusable by the listing app. **No brand names anywhere** (no seller brand, no ma
 - SKU pattern: `HT_PRNT_MIX/{X}`
 - Vertical: `Bath Towels` (Health & Beauty / Bath and Spa / Bath Towels)
 - Shopsy vertical: `Shopsy / Bathing Accessories / Shopsy Bath Towel`
-- Source images: `F:\Flipkart\HT_PRNT_MIX\{1..4} (8).png` plus the shared `img5.png`
+- Source images: `E:\Flipkart\HT_PRNT_MIX\{1..4} (8).png` plus the shared `img5.png`
 
 The pack is **assorted**: four towels, each a different multicolour floral print on the same
 white cotton ground. The copy has to say so plainly — a customer who expects four identical
@@ -119,7 +119,7 @@ Warm iron if required
 
 ## Images
 
-The listed set is the seller's own rendered images, kept at `F:\Flipkart\HT_PRNT_MIX`
+The listed set is the seller's own rendered images, kept at `E:\Flipkart\HT_PRNT_MIX`
 alongside every other path's photos. They replaced the set built from the raw phone
 photos on 2026-10-02.
 

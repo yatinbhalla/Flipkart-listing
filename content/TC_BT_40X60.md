@@ -5,7 +5,7 @@ Reusable by the listing app. **No brand names anywhere** (no seller brand, no ma
 
 - SKU pattern: `TC_BT/<5-digit>`
 - Vertical: `table_cover`
-- Source images: `F:\Flipkart\TC_BT\40X60\{1..5}.png`
+- Source images: `E:\Flipkart\TC_BT\40X60\{1..5}.png`
 
 ---
 

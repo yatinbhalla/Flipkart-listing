@@ -80,7 +80,7 @@ Learned from the live listings of 2026-10-14:
 - **Flipkart pre-fills Key Features with 5 suggestions of its own.** The stored key
   features then do not fit, and the run reports the overflow rather than failing.
 
-The product is a 5-piece newborn set (`F:\Flipkart\BS_5ST_YL`): cap, front-button
+The product is a 5-piece newborn set (`E:\Flipkart\BS_5ST_YL`): cap, front-button
 jacket, bib, plain pyjama and footed pyjama, in a yellow sports-ball and tiger print.
 
 - **Flipkart: Kids Apparel Combo.** Its synonyms are "Kids Western Set", "Kids apparel
@@ -104,7 +104,7 @@ jacket, bib, plain pyjama and footed pyjama, in a yellow sports-ball and tiger p
 
 ## Baby blanket with cap: why these verticals
 
-Checked 2026-11-22 for the BBC_* products (`F:\Flipkart\BBC_P`, `_SK`, `_BR` and the
+Checked 2026-11-22 for the BBC_* products (`E:\Flipkart\BBC_P`, `_SK`, `_BR` and the
 pairs): a plush flannel baby blanket, 29 x 48 inch, with one corner sewn into a cap.
 
 - **Flipkart: Baby Care / Baby Bedding & Gear / Blanket**, the same vertical as the
@@ -122,7 +122,7 @@ Of Origin), and Flipkart's Type list has since gained Flannel Blanket.
 
 ## Shelf liner / placemat roll: why these verticals
 
-Checked 2026-12-06 for the SL_* products (`F:\Flipkart\SL`): six printed PVC
+Checked 2026-12-06 for the SL_* products (`E:\Flipkart\SL`): six printed PVC
 designs, each sold as an 18 inch wide roll in 5 m (`SL_5_<code>`) and 10 m
 (`SL_<code>`). The seller's own infographics call it "Shelf Cover / Placemat".
 
@@ -148,7 +148,7 @@ designs, each sold as an 18 inch wide roll in 5 m (`SL_5_<code>`) and 10 m
 
 ## Placemat: why these verticals
 
-Checked 2026-12-08 for the PM_* products (`F:\Flipkart\PM`): one golden, flower-shaped
+Checked 2026-12-08 for the PM_* products (`E:\Flipkart\PM`): one golden, flower-shaped
 PVC mat, 15 x 15 inch, sold as `PM_1_GF`, `PM_2_GF` and `PM_6_GF`.
 
 - **This is what the verticals are for**, so it uses the same three as the shelf liner.
