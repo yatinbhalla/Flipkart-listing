@@ -81,5 +81,11 @@ export function archivedBlocker(path) {
  * Settable from the environment — LANE_STAGGER_MS=0 to start them together on a
  * machine that does not need the pause, and a few milliseconds in the checks,
  * whose fixture listings are over before a real browser would have opened.
+ *
+ * The guard is not decoration: this file is shared with the page, which has no
+ * process at all, and reaching for one threw before React had drawn anything — a
+ * blank screen from a constant the page does not even use.
  */
-export const LANE_STAGGER_MS = Number(process.env.LANE_STAGGER_MS ?? 4000);
+export const LANE_STAGGER_MS = Number(
+  (typeof process === 'undefined' ? undefined : process.env?.LANE_STAGGER_MS) ?? 4000,
+);
