@@ -20,7 +20,7 @@ import { getMeeshoSession } from '../../browser/meesho/session.js';
 import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
 import { MAX_BATCH, archivedBlocker } from '../constants.js';
 import { jitterPrice } from '../price.js';
-import { drain } from '../queue.js';
+import { drainLane } from '../queue.js';
 import { interruptionReason, waitForNetwork } from '../../host/outage.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
 import {
@@ -157,6 +157,11 @@ export async function runMeeshoBatch({
   submit,
   log,
   profile,
+  // The run's own stop check — see requestStop. Falling back to the global one
+  // keeps the standalone Meesho route working, which has only ever had one run.
+  stop = throwIfStopped,
+  // Which run owns this storefront's bar on the page; see runId in run.js.
+  runId = '',
 }) {
   const done = [];
   // Kept so the run's finishing report can say what went wrong here, the same way
@@ -168,7 +173,14 @@ export async function runMeeshoBatch({
     extras[v.key] = await reusedImages(pathId, v === path.variants[0] ? null : v.key);
   }
   let { page } = await getMeeshoSession(log, { account: meeshoAccount(profile) });
-  broadcast({ storefront: 'meesho', type: 'event', event: 'batch-start', total: fronts.length });
+  broadcast({
+    storefront: 'meesho',
+    type: 'event',
+    event: 'batch-start',
+    runId,
+    pathName: path.name,
+    total: fronts.length,
+  });
 
   // Second chances, and only for the environment. Same reasoning as the Flipkart
   // batch: a catalogue that broke because the machine slept has to be built again,
@@ -181,7 +193,7 @@ export async function runMeeshoBatch({
       let sku = null;
       const mark = sleepMark();
       try {
-        throwIfStopped();
+        stop();
         // A product per variant, each with its own SKU, price and front. Listing i
         // takes the i-th front of every variant, exactly as the Flipkart run does.
         const products = [];
@@ -224,7 +236,7 @@ export async function runMeeshoBatch({
         broadcast({ storefront: 'meesho', type: 'event', event: 'item-start', index: i, total: fronts.length, sku });
         log(`── ${label} · ${products.map((p) => `${p.sku} ₹${p.meesho.sellingPrice}`).join(' · ')} ──`);
 
-        throwIfStopped();
+        stop();
         const result = await createCatalog(page, {
           category: path.meesho.category,
           products,
@@ -257,7 +269,7 @@ export async function runMeeshoBatch({
         if (why && used < 2) {
           log(`⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — the part-built catalogue is left behind.`);
           try {
-            await waitForNetwork({ log, stop: throwIfStopped });
+            await waitForNetwork({ log, stop });
             ({ page } = await getMeeshoSession(log, { account: meeshoAccount(profile) }));
             retried.set(i, used + 1);
             i -= 1;
@@ -292,16 +304,20 @@ export async function runMeeshoBatch({
 
 // ─── POST /api/meesho/run — Meesho on its own ─────────────────────────────────
 router.post('/run', async (req, res) => {
-  if (getActiveRun()) return res.status(409).json({ error: 'A run is already in progress.' });
+  // Meesho's own browser only: whatever Flipkart is doing in its window is not this
+  // route's business, and has not been since the two started running side by side.
+  if (getActiveRun('meesho')) {
+    return res.status(409).json({ error: 'A run is already using Meesho.' });
+  }
   // Claimed before the first await, so a second request cannot slip past the check
   // while this one is still reading its path (see POST /api/run).
-  setActiveRun({ marketplace: 'meesho', pathId: req.body?.pathId });
+  setActiveRun('meesho', { marketplace: 'meesho', pathId: req.body?.pathId });
   try {
     await runMeesho(req, res);
   } finally {
-    clearActiveRun();
-    // The browser is free again — see the queue.
-    drain();
+    clearActiveRun('meesho');
+    // That browser is free again — see the queue.
+    drainLane('meesho');
   }
 });
 
@@ -380,7 +396,8 @@ export async function runMeesho(req, res) {
 // Single Uploads list from the live session: the page's text, and a screenshot.
 // Read-only: it opens a tab and clicks nothing that changes a catalog.
 router.get('/catalogs', async (req, res) => {
-  if (getActiveRun()) return res.status(409).json({ error: 'A run is in progress.' });
+  // It borrows the Meesho window, so only a Meesho run is in its way.
+  if (getActiveRun('meesho')) return res.status(409).json({ error: 'A run is using Meesho.' });
   try {
     // Whose catalogues to read. Defaults to the main profile, as it always did.
     const account = meeshoAccount(await resolveProfile(req.query.profile));

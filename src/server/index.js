@@ -57,6 +57,9 @@ export function broadcast(message) {
 const RECENT_CAP = 400;
 const recent = [];
 
+/** The lines a page would be handed on connect. Read-only; the checks read it. */
+export const recentLines = () => [...recent];
+
 function remember(message) {
   // Events are state, and state is handed over whole on connect by run-state. Only
   // the lines are a history — replaying events would re-fire the page's handlers.
@@ -150,17 +153,27 @@ function track(message) {
         batch = [];
         batchOpen = true;
       }
-      lanes.clear();
-      progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+      // The lanes are deliberately left alone. A run no longer begins with every
+      // browser idle: Meesho starting its next path while Flipkart is still three
+      // listings into the one before it is the ordinary case now, and clearing
+      // here would wipe the bar of the lane that did not start anything.
       break;
-    // Broadcast by the queue when the browser falls idle: nothing more is coming, so
-    // the next run that starts belongs to a new chain.
+    // Broadcast by the queue when every browser falls idle: nothing more is coming,
+    // so the next run that starts belongs to a new chain — and the bars, which
+    // outlive their own run on purpose, can go.
     case 'queue-drained':
       batchOpen = false;
+      lanes.clear();
+      progress = { total: 0, completed: 0, ok: 0, failed: 0 };
       break;
     case 'batch-start':
       lanes.set(laneOf(message), {
         storefront: laneOf(message),
+        // Whose path this lane is on. The two browsers can be on different ones.
+        pathName: message.pathName || '',
+        // And which run it belongs to, so the run that finishes first clears its
+        // own bars rather than whichever run holds that storefront by then.
+        runId: message.runId || '',
         total: message.total || 0,
         completed: 0,
         ok: 0,
@@ -175,6 +188,7 @@ function track(message) {
       if (!lane) {
         lanes.set(laneOf(message), {
           storefront: laneOf(message),
+          pathName: message.pathName || '',
           total: 0,
           completed: 1,
           ok: message.ok ? 1 : 0,
@@ -192,7 +206,7 @@ function track(message) {
       lastRun = {
         at: new Date().toISOString(),
         pathName: message.pathName || runLabel,
-        profileName: runProfile,
+        profileName: message.profileName || runProfile,
         report: Array.isArray(message.report) ? message.report : [],
         // Set when the run never began — refused for missing details, or thrown out
         // of before the first listing. It belongs in the batch all the same: "that
@@ -200,15 +214,52 @@ function track(message) {
         // for, and a path silently missing from it reads as one that went fine.
         error: message.error || '',
       };
-      batch = [...batch, lastRun];
+      // One path listed by two browsers finishes twice, once per browser, and the
+      // morning report wants one row per path with every storefront under it — not
+      // the same path twice with half the storefronts each. Runs of the same path
+      // for the same seller join up; a storefront named twice adds up.
+      {
+        const same = batch.find(
+          (r) => r.pathName === lastRun.pathName && r.profileName === lastRun.profileName && !r.error,
+        );
+        if (same && !lastRun.error) {
+          for (const row of lastRun.report) {
+            const had = same.report.find((r) => r.storefront === row.storefront);
+            if (!had) same.report = [...same.report, row];
+            else {
+              had.listed += row.listed || 0;
+              had.failed += row.failed || 0;
+              had.items = [...(had.items || []), ...(row.items || [])];
+              had.errors = [...(had.errors || []), ...(row.errors || [])];
+            }
+          }
+          same.at = lastRun.at;
+          batch = [...batch];
+          lastRun = same;
+        } else batch = [...batch, lastRun];
+      }
       // Stamped onto the event on its way out. The page hears events and nothing
       // else, and asking it to keep its own tally of which runs belong together
       // would mean two copies of the rule — one of them wrong after a reload.
       message.batch = batch;
-      runLabel = '';
-      runProfile = '';
-      lanes.clear();
-      progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+      // Only the lane that finished, and only if it was the last one listing —
+      // otherwise the bar of whichever browser is still going would vanish with
+      // somebody else's run. `queue-drained` clears the rest.
+      if (message.storefronts?.length) {
+        for (const front of message.storefronts) {
+          const lane = lanes.get(front);
+          // Still this run's? A storefront handed on to the next path keeps its new
+          // bar; one left behind by a run that is over loses it.
+          if (lane && (!message.runId || !lane.runId || lane.runId === message.runId)) {
+            lanes.delete(front);
+          }
+        }
+        rollUp();
+      }
+      if (!message.stillRunning) {
+        runLabel = '';
+        runProfile = '';
+      }
       break;
     default:
   }
@@ -216,7 +267,7 @@ function track(message) {
 
 /** Whether a run is going, which path it is, and how far in — for a page just loaded. */
 export const runStatus = () => ({
-  running: Boolean(activeRun),
+  running: active.size > 0,
   pathName: runLabel,
   ...progress,
   lastRun,
@@ -259,9 +310,19 @@ wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ type: 'event', event: 'run-state', ...runStatus() }));
 });
 
-// Only one Playwright run at a time — two runs would fight over the same browser
-// profile and the same half-built form.
-let activeRun = null;
+/**
+ * One run per browser, rather than one run per app.
+ *
+ * Two runs in the same browser profile would fight over the same half-built form,
+ * so each browser takes one at a time. There are two browsers — the Seller Hub
+ * one, which Flipkart and Shopsy share, and Meesho's — and they have no reason to
+ * wait for each other: when Meesho finishes a path it takes the next one from the
+ * queue while Flipkart is still working through its own.
+ *
+ * Keyed by lane, so "is anything running" and "is this browser free" are different
+ * questions. They were the same question while there was one lock.
+ */
+const active = new Map();
 
 // Held for exactly as long as a run is. Clicking through a form with Playwright is
 // not activity as far as Windows is concerned — no mouse, no keyboard — so the
@@ -269,19 +330,57 @@ let activeRun = null;
 // six the next. Asking it to stay up costs nothing and is undone the moment the run
 // ends; see src/host/awake.js for what it cannot promise.
 let releaseAwake = null;
+let letSleep = null;
 
-export const getActiveRun = () => activeRun;
-export const setActiveRun = (v) => {
-  activeRun = v;
-  stopRequested = false; // a fresh run never inherits the last one's stop
-  releaseAwake?.();
-  releaseAwake = keepAwake((text) => broadcast({ type: 'info', text }));
+/** What is running: in one lane if named, anywhere if not. */
+export const getActiveRun = (lane) =>
+  lane ? active.get(lane) || null : (active.size ? [...active.values()][0] : null);
+/** How many lanes are busy — what tells a finished run whether the night is over. */
+export const activeCount = () => active.size;
+
+export const setActiveRun = (lane, v) => {
+  active.set(lane, typeof v === 'string' ? { pathId: v } : v || {});
+  // Held while any lane is listing, not per lane: asking twice does not keep the
+  // machine twice as awake, and releasing on the first lane to finish would let it
+  // sleep under the other one.
+  clearTimeout(letSleep);
+  letSleep = null;
+  if (!releaseAwake) releaseAwake = keepAwake((text) => broadcast({ type: 'info', text }));
 };
-export const clearActiveRun = () => {
-  activeRun = null;
-  stopRequested = false;
-  releaseAwake?.();
-  releaseAwake = null;
+
+/**
+ * How long the machine is kept awake after the last lane goes quiet.
+ *
+ * A browser that finishes a path takes the next one from the queue a moment
+ * later, and for that moment nothing is listing. Letting go of the hold there and
+ * taking it again printed "the machine can sleep again" between every path and
+ * handed Windows a window it does not need. Ten seconds is longer than any
+ * hand-off and far shorter than the pause before a machine would actually sleep.
+ */
+const SLEEP_GRACE_MS = 10_000;
+
+/**
+ * Give a browser back.
+ *
+ * With a token, only if that browser is still held by whoever reserved it under
+ * that token. The Run panel's route reserves both browsers before any checking and
+ * gives them back when the run returns — but by then one of them may have finished
+ * early and been handed a queued path, and releasing somebody else's browser lets
+ * two runs believe they have it.
+ */
+export const clearActiveRun = (lane, token) => {
+  if (lane && token && active.get(lane)?.token !== token) return;
+  if (lane) active.delete(lane);
+  else active.clear();
+  if (!active.size && releaseAwake && !letSleep) {
+    letSleep = setTimeout(() => {
+      letSleep = null;
+      if (active.size) return;
+      releaseAwake?.();
+      releaseAwake = null;
+    }, SLEEP_GRACE_MS);
+    letSleep.unref?.();
+  }
 };
 
 /**
@@ -292,11 +391,25 @@ export const clearActiveRun = () => {
  * so a mistake — the wrong image picked for a path, most obviously — costs one
  * partly-built draft rather than a whole batch.
  */
-let stopRequested = false;
+/**
+ * When Stop was last pressed, rather than whether it was.
+ *
+ * A single flag was right while one run existed at a time: the next run cleared it
+ * on its way in. With a lane free to start its next path at any moment, that clear
+ * lands wherever it lands — press Stop while Flipkart is listing, have Meesho pick
+ * up its next path a tenth of a second later, and Flipkart never hears about it.
+ *
+ * So a stop is a moment, and a run compares it against when the run itself began:
+ * everything already listing stops, and anything started afterwards is untouched.
+ */
+let stoppedAt = 0;
 export const requestStop = () => {
-  stopRequested = true;
+  stoppedAt = Date.now();
 };
-export const isStopRequested = () => stopRequested;
+export const isStopRequested = (since = 0) => stoppedAt > since;
+
+/** A stop check belonging to one run, to hand to the browser layer. */
+export const stopperFor = (since) => () => throwIfStopped(since);
 
 /** Throw out of a run loop at the next checkpoint. */
 export class RunStopped extends Error {
@@ -305,8 +418,8 @@ export class RunStopped extends Error {
     this.name = 'RunStopped';
   }
 }
-export function throwIfStopped() {
-  if (stopRequested) throw new RunStopped();
+export function throwIfStopped(since = 0) {
+  if (stoppedAt > since) throw new RunStopped();
 }
 
 app.use(cors());
@@ -326,7 +439,7 @@ app.get('/api/health', (_req, res) => {
   const key = process.env.GEMINI_API_KEY;
   res.json({
     ok: true,
-    activeRun,
+    activeRun: getActiveRun(),
     gemini: Boolean(key) && key !== 'your_gemini_api_key_here',
   });
 });

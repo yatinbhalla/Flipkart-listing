@@ -81,8 +81,27 @@ export default function App() {
   useEffect(() => {
     const end = events['run-finished'];
     if (!end) return;
-    setRunning(false);
-    setRunningPath('');
+    // One run ending no longer means the machine is idle: the other browser may be
+    // halfway through a different path. The server counts what is still listing,
+    // because only it knows — the page hears the two runs as one stream.
+    if (!end.stillRunning) {
+      setRunning(false);
+      setRunningPath('');
+    }
+    // This run's bars go; another lane's stay. Dropped here as well as on the
+    // server so the page does not keep a finished storefront's bar until its next
+    // message arrives.
+    if (end.storefronts?.length) {
+      setLanes((rows) =>
+        rows.filter(
+          (r) =>
+            !end.storefronts.includes(r.storefront) ||
+            // Unless that storefront has already moved on to the next path: the bar
+            // on screen is then the new run's, not this one's.
+            (end.runId && r.runId && r.runId !== end.runId),
+        ),
+      );
+    }
     // The server stamps the whole chain onto the event, so a queue that is still
     // draining shows every path finished so far and adds to it rather than replacing
     // what is there.
@@ -119,7 +138,6 @@ export default function App() {
     if (!events['run-started']) return;
     setRunning(true);
     setRunningPath(events['run-started'].pathName || '');
-    setLanes([]);
     // The report of the stretch before this one is deliberately left up. It is
     // dated, the server keeps it for exactly as long, and a page opened during the
     // first run of a new chain would otherwise have nothing to show for last night.
@@ -135,7 +153,15 @@ export default function App() {
     const start = events['batch-start'];
     if (!start) return;
     const where = start.storefront || 'run';
-    const fresh = { storefront: where, total: start.total, completed: 0, ok: 0, failed: 0 };
+    const fresh = {
+      storefront: where,
+      runId: start.runId || '',
+      pathName: start.pathName || '',
+      total: start.total,
+      completed: 0,
+      ok: 0,
+      failed: 0,
+    };
     // In place, not appended: the rows are bars on screen, and a row that jumped to
     // the bottom on every tick would have the two storefronts swapping places all
     // run long.
@@ -162,7 +188,18 @@ export default function App() {
       rows.some((r) => r.storefront === where)
         ? rows.map((r) => (r.storefront === where ? tick(r) : r))
         : // A storefront whose batch-start this page missed still counts its work.
-          [...rows, tick({ storefront: where, total: 0, completed: 0, ok: 0, failed: 0 })],
+          [
+            ...rows,
+            tick({
+              storefront: where,
+              runId: item.runId || '',
+              pathName: item.pathName || '',
+              total: 0,
+              completed: 0,
+              ok: 0,
+              failed: 0,
+            }),
+          ],
     );
   }, [events['item-done']]);
 

@@ -401,6 +401,16 @@ So Flipkart ∥ Meesho is two windows working at the same time, and a run takes 
 longer of the two rather than their sum. Flipkart → Shopsy still take turns inside
 their lane.
 
+**And the queue is per browser.** Two paths queued for both storefronts used to be
+four batches in a fixed order: both browsers on path one, then both idle until the
+slower one finished, then both on path two. Meesho is usually the quicker, so it
+spent much of every night watching Flipkart work. Each browser now walks the queue
+on its own and takes the next job that wants it — Meesho starts path two while
+Flipkart is still on path one, and a job only leaves the queue once every browser
+it asked for has had it. The Queue panel says where each one has got to
+(`Meesho: done` · `Flipkart / Shopsy: listing now`), and the progress card shows
+each browser's own path name once the two diverge.
+
 **What had to change underneath.**
 
 - **The SKU ledger.** `allocateSku` reads `data/used_skus.json`, picks a number and
@@ -414,9 +424,19 @@ their lane.
   server keeps a row per lane (`runStatus().lanes`), and the overall figure is the
   sum of them. The page shows a bar per storefront while two are going.
 - **The log.** Interleaved lines are unreadable without knowing who is talking, so
-  each line carries its storefront while a run has more than one lane: `FK` / `MS`
-  in the Activity panel, `[flipkart]` in `data/runs/log-<date>.txt`. A single-lane
-  run reads exactly as it did.
+  each line carries its storefront while more than one browser is listing — asked
+  as the line is written, not once at the start, because two browsers on different
+  paths are two separate single-lane runs sharing one log: `FK` / `MS` in the
+  Activity panel, `[flipkart]` in `data/runs/log-<date>.txt`. A quiet night with
+  one browser reads exactly as it did.
+- **Whose bar is whose.** Each run stamps its bars with a `runId`, because
+  clearing "the Meesho bar" when a run ends wiped a bar that by then belonged to
+  the next path. The morning report, equally, is one row per path with every
+  storefront under it — not the same path twice with half the storefronts each.
+- **The keep-awake hold** is held across hand-offs. Releasing it the moment the
+  last lane went quiet printed *"the machine can sleep again"* between every path
+  and handed Windows a window it does not need; it now waits ten seconds for the
+  queue to pick up.
 - **Failure and Stop.** The lanes are awaited with `allSettled`: Flipkart wanting an
   OTP at midnight ends its own lane and leaves Meesho listing. Each storefront also
   reports its own row even when it could not start, so the morning's report never
@@ -433,9 +453,10 @@ their lane.
 
 | Check | What it covers |
 |---|---|
-| `node tools/check-parallel.mjs` | 31 checks. Drives the real run route with the browser, the Meesho batch and the path store swapped for fixtures: the lanes overlap, Flipkart and Shopsy do not, the stagger is applied, a dead lane leaves the other listing, Stop ends both cleanly, and sixty concurrent SKU allocations all reach the ledger |
+| `node tools/check-parallel.mjs` | 32 checks. Drives the real run route with the browser, the Meesho batch and the path store swapped for fixtures: the lanes overlap, Flipkart and Shopsy do not, the stagger is applied, a dead lane leaves the other listing, Stop ends both cleanly, and sixty concurrent SKU allocations all reach the ledger |
 | `node tools/check-two-browsers.mjs` | The part fixtures cannot answer: opens the real Flipkart and Meesho sessions at once, reports where each landed, closes them. Lists nothing, fills nothing, submits nothing |
-| `PORT=5181 node tools/parallel-fixture/server.mjs` | The real server — real routes, real queue, real socket — with the browser taken out, so a real `POST /api/run` can be watched on the page without listing anything. Run it from a scratch directory |
+| `node tools/check-queue-lanes.mjs` | 17 checks, on the real queue and the real run route: a browser that finishes early starts the next path instead of waiting, a one-storefront job does not wait for the other browser, the queue shows where each browser has got to, the night is called over exactly once, and a Stop mid-hand-off is heard |
+| `PORT=5181 node tools/parallel-fixture/server.mjs` | The real server — real routes, real queue, real socket — with the browser taken out, so a real `POST /api/run` can be watched on the page without listing anything. Run it from a scratch directory. `MEESHO_FIXTURE_PACE` and `HUB_FIXTURE_PACE` slow the fixtures to something watchable |
 
 > Two Chromium windows means roughly twice the memory of one run. It is comfortable
 > on this machine; if it ever is not, picking one storefront at a time is still a

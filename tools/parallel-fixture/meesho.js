@@ -6,19 +6,35 @@
  * lanes interleave in one event stream.
  */
 import express from 'express';
-import { broadcast, throwIfStopped, RunStopped } from './index.js';
+// The real module path on purpose, not './index.js': under the harness the loader
+// swaps it for the stub next door, and under the fixture server (which keeps the
+// real server) it stays real — so this talks to whichever one is actually running.
+// Importing the stub directly meant every Meesho line vanished from the server's
+// own log while the run looked fine.
+import { broadcast, throwIfStopped, RunStopped } from '../../src/server/index.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-export const pace = { perListing: 60 };
+// How long a fixture catalogue takes. Milliseconds by default, so a check is over
+// in a blink; set MEESHO_FIXTURE_PACE to something human to watch a run on the page.
+export const pace = { perListing: Number(process.env.MEESHO_FIXTURE_PACE ?? 60) };
 
 export const meeshoBlocker = () => null;
 export const meeshoVariantFronts = () => ({ fronts: {} });
 export const runMeesho = async () => {};
 
-export async function runMeeshoBatch({ fronts, log }) {
+export async function runMeeshoBatch({ fronts, log, path, runId = '' }) {
   const listed = [];
   const errors = [];
-  broadcast({ storefront: 'meesho', type: 'event', event: 'batch-start', total: fronts.length });
+  // The path's name rides along, as it does in the real batch: with each browser on
+  // its own path, a bar that does not say which one is a bar you cannot read.
+  broadcast({
+    storefront: 'meesho',
+    type: 'event',
+    event: 'batch-start',
+    runId,
+    pathName: path?.name || '',
+    total: fronts.length,
+  });
   for (let i = 0; i < fronts.length; i++) {
     // The real batch checks between catalogues, and a stop there is a decision
     // rather than a failure: it ends the batch with what it has.

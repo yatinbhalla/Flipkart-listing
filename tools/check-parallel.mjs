@@ -62,22 +62,29 @@ register(mod('tools/parallel-fixture/loader.mjs'), pathToFileURL(`${process.cwd(
 const stub = await import(mod('tools/parallel-fixture/index.js'));
 const listing = await import(mod('tools/parallel-fixture/listing.js'));
 const session = await import(mod('tools/parallel-fixture/session.js'));
-const { runQueuedJob } = await import(mod('src/server/routes/run.js'));
+const { runRequest } = await import(mod('src/server/routes/run.js'));
 
-const job = (partners) => ({
-  id: 'check',
-  pathId: 'test-path',
-  pathName: 'Fixture Path',
-  profileName: 'Test Seller',
-  kind: 'flipkart',
-  body: {
-    pathId: 'test-path',
-    frontImages: fronts,
-    partners,
-    sendToQc: true,
-    repeat: 1,
-    profile: 'test-profile',
+/** What a route would have sent back, so a check can read a refusal. */
+const collector = () => ({
+  code: 200,
+  error: null,
+  status(code) {
+    this.code = code;
+    return this;
   },
+  json(payload) {
+    if (this.code >= 400) this.error = payload?.error || 'refused';
+    return this;
+  },
+});
+
+const body = (partners) => ({
+  pathId: 'test-path',
+  frontImages: fronts,
+  partners,
+  sendToQc: true,
+  repeat: 1,
+  profile: 'test-profile',
 });
 
 /** When each storefront was busy, read off the events it sent. */
@@ -100,9 +107,9 @@ const row = (events, storefront) =>
   (finished(events)?.report || []).find((r) => r.storefront === storefront);
 
 async function run(partners) {
-  stub.events.length = 0;
+  stub.reset();
   const at = Date.now();
-  await runQueuedJob(job(partners));
+  await runRequest({ body: body(partners) }, collector());
   return { events: [...stub.events], ms: Date.now() - at };
 }
 
@@ -179,8 +186,8 @@ console.log('\nWhen the Seller Hub lane dies');
 
 console.log('\nWhen the seller presses Stop mid-run');
 {
-  stub.events.length = 0;
-  const started = runQueuedJob(job(['flipkart', 'meesho']));
+  stub.reset();
+  const started = runRequest({ body: body(['flipkart', 'meesho']) }, collector());
   setTimeout(() => stub.requestStop(), 150);
   await started;
   const events = [...stub.events];
@@ -230,6 +237,29 @@ process.stdout.write(child.stdout || '');
 if (child.stderr) process.stderr.write(child.stderr);
 checks += 1;
 if (child.status !== 0) bad += 1;
+
+// ── The page shares these files, and the page has no process ────────────────
+// LANE_STAGGER_MS read process.env at the top of constants.js, which RunPanel
+// imports: the server was fine and the page died before React drew a thing. A
+// browser has no process, so this loads the shared module with none.
+console.log('\nWhat the page imports from the server');
+{
+  const probe = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      "globalThis.process = undefined; import('./src/server/constants.js').then(" +
+        '(m) => { if (!m.LANE_STAGGER_MS) throw new Error("no stagger"); },' +
+        ').catch((e) => { console.error(e.message); globalThis.process = undefined; });',
+    ],
+    { encoding: 'utf8', cwd: path.resolve('.') },
+  );
+  ok(
+    'the shared constants load in something with no process',
+    probe.status === 0 && !probe.stderr.trim(),
+    (probe.stderr || '').split('\n')[0],
+  );
+}
 
 await fs.rm(dir, { recursive: true, force: true });
 console.log(`\n${bad ? `${bad} of ${checks} checks failed.` : `All ${checks} checks passed.`}\n`);

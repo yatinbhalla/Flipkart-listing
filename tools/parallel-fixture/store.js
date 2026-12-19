@@ -62,7 +62,17 @@ export const CONFIG = {
   ],
 };
 
-export const getPath = async (id) => (id === CONFIG.id ? JSON.parse(JSON.stringify(CONFIG)) : null);
+/**
+ * Any id beginning `test-path` is a path, named after itself.
+ *
+ * The queue checks need two different paths to tell "Meesho has moved on to the
+ * next one" from "Meesho is still on the first", and what tells them apart is the
+ * name each run announces — which comes from here, not from the job.
+ */
+export const getPath = async (id) =>
+  String(id).startsWith(CONFIG.id)
+    ? { ...JSON.parse(JSON.stringify(CONFIG)), id, name: `Fixture Path (${id})` }
+    : null;
 export const sharedImagePaths = async () => SHARED_SLOTS.map(slot);
 export const variantSharedImagePaths = async (_id, _key, shared) => shared;
 export const resolveVariant = (_cfg, variant) => ({ ...variant });

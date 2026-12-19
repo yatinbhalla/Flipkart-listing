@@ -9,6 +9,14 @@ import React from 'react';
  * to QC, because that last one cannot be undone and is the one worth catching before
  * it starts rather than after.
  */
+const LANE_NAME = { 'seller-hub': 'Flipkart / Shopsy', meesho: 'Meesho' };
+const LANE_TONE = {
+  waiting: 'bg-slate-100 text-slate-500',
+  running: 'bg-fk-blue/10 text-fk-blue',
+  done: 'bg-emerald-50 text-emerald-700',
+};
+const LANE_WORD = { waiting: 'waiting', running: 'listing now', done: 'done' };
+
 export default function QueuePanel({ jobs, onRemove }) {
   if (!jobs.length) return null;
 
@@ -17,7 +25,7 @@ export default function QueuePanel({ jobs, onRemove }) {
       <div className="mb-2 flex items-baseline gap-2">
         <h3 className="text-sm font-semibold">Queue</h3>
         <span className="text-[11px] text-slate-400">
-          {jobs.length} waiting · starts when the browser is free
+          {jobs.length} in the queue · each browser takes the next one it is free for
         </span>
       </div>
 
@@ -34,6 +42,20 @@ export default function QueuePanel({ jobs, onRemove }) {
                 {job.storefronts.join(' + ')}
                 {job.sendToQc && <span className="font-medium text-amber-700"> · to QC</span>}
               </div>
+              {/* The browsers work through the queue independently, so one path can
+                  be listed on Meesho and still waiting for Flipkart. */}
+              {Object.keys(job.lanes || {}).length > 1 && (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {Object.entries(job.lanes).map(([lane, state]) => (
+                    <span
+                      key={lane}
+                      className={`rounded px-1.5 py-0.5 text-[10px] ${LANE_TONE[state] || LANE_TONE.waiting}`}
+                    >
+                      {LANE_NAME[lane] || lane}: {LANE_WORD[state] || state}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             <button
               type="button"

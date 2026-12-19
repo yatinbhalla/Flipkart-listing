@@ -8,6 +8,8 @@ import {
   setActiveRun,
   clearActiveRun,
   throwIfStopped,
+  stopperFor,
+  activeCount,
   RunStopped,
   requestStop,
 } from '../index.js';
@@ -24,7 +26,7 @@ import { MAX_BATCH, variantNeedsImage, archivedBlocker, LANE_STAGGER_MS } from '
 import { describeListing, listingSkus, fitModelName } from '../format.js';
 import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.js';
 import { jitterPrice } from '../price.js';
-import { enqueue, listQueue, removeJob, clearQueue, drain } from '../queue.js';
+import { enqueue, listQueue, removeJob, clearQueue, drain, drainLane, laneOf, lanesOf } from '../queue.js';
 import { interruptionReason, waitForNetwork } from '../../host/outage.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
 import { resolveProfile, profileBlocker, sellerBlocker } from '../profiles.js';
@@ -164,8 +166,19 @@ async function buildListing(path, index = 0, storefront = 'flipkart') {
 router.post('/stop', (_req, res) => {
   if (!getActiveRun()) return res.status(409).json({ error: 'No run is in progress.' });
   requestStop();
-  broadcast({ type: 'info', text: 'Stopping after the current step…' });
-  res.json({ stopping: true });
+  // Stop has always meant the runs that are going, not the queue behind them — and
+  // with each browser taking its own next path, "it stopped and then carried on"
+  // is what it looks like from the outside unless it is said plainly here.
+  const waiting = listQueue().length;
+  broadcast({
+    type: 'info',
+    text:
+      'Stopping after the current step…' +
+      (waiting
+        ? ` ${waiting} run${waiting === 1 ? '' : 's'} still queued — clear the queue if you want everything to stop.`
+        : ''),
+  });
+  res.json({ stopping: true, queued: waiting });
 });
 
 // ─── POST /api/run/preview — allocate SKUs and show what would be listed ──────
@@ -223,16 +236,39 @@ router.post('/send-to-qc', async (req, res) => {
 // large variant set outlasts a client's patience, and a second request arriving in
 // the meantime passed the same check: on 2026-11-01 three runs drove one browser at
 // once and wrecked each other's forms.
+/** The storefronts a request body asks for, however it asks. */
+const storefrontsOf = (body = {}) =>
+  (Array.isArray(body.partners) && body.partners.length
+    ? body.partners
+    : [body.partner || 'flipkart']
+  ).map((p) => String(p).toLowerCase());
+
 router.post('/', async (req, res) => {
-  if (getActiveRun()) {
-    return res.status(409).json({ error: 'A run is already in progress.' });
+  // Per browser, not per app. Flipkart being busy is no reason to refuse a run on
+  // Meesho — they are different accounts in different windows.
+  const wanted = lanesOf(storefrontsOf(req.body));
+  const busy = wanted.filter((lane) => getActiveRun(lane));
+  if (busy.length) {
+    const names = busy.flatMap((lane) => getActiveRun(lane)?.storefronts || [lane]);
+    return res.status(409).json({
+      error: `A run is already using ${names.join(' and ')}. Add this one to the queue instead.`,
+    });
   }
-  setActiveRun(req.body?.pathId || 'starting');
+  // Held from here rather than from the first listing: the checks before a browser
+  // opens take seconds, and a queued job must not take the browser during them.
+  const reservation = Symbol('run');
+  for (const lane of wanted) {
+    setActiveRun(lane, { pathId: req.body?.pathId, starting: true, token: reservation });
+  }
   try {
     await run(req, res);
   } finally {
-    clearActiveRun();
-    // The browser is free again, so whatever was queued while this ran goes now.
+    // Each lane gives itself back as it finishes; this is for the ones that never
+    // started, when the run was refused before any listing. The token is why it is
+    // safe to do at the end: a browser that finished early and took a queued path
+    // is no longer holding this reservation, and is left alone.
+    for (const lane of wanted) clearActiveRun(lane, reservation);
+    // Whatever was queued while this ran can have the browsers now.
     drain();
   }
 });
@@ -263,17 +299,31 @@ function collector() {
   };
 }
 
-/** Run one queued job. Called by the queue, never by a route. */
-export async function runQueuedJob(job) {
-  setActiveRun({ queued: job.id, pathId: job.pathId });
+/**
+ * Run one browser's share of a queued job. Called by the queue, never by a route.
+ *
+ * A job asked for Flipkart and Meesho; this runs the storefronts belonging to the
+ * one browser named by `lane`, and the other browser's share is a separate call
+ * that may happen an hour later, or may already have happened. The run itself does
+ * not need to know: it is handed the storefronts for this lane and nothing else,
+ * which is the same thing the Run panel does when a seller picks one.
+ */
+export async function runQueuedJob(job, lane = 'seller-hub') {
+  const mine = (job.storefronts || []).filter((s) => laneOf(s) === lane);
+  if (!mine.length) return;
+  const body =
+    job.kind === 'meesho' ? job.body : { ...job.body, partner: mine[0], partners: mine };
   broadcast({
+    storefront: mine[0],
     type: 'info',
-    text: `━━ From the queue${job.profileName ? ` (${job.profileName})` : ''}: ${job.pathName} ━━`,
+    text:
+      `━━ From the queue${job.profileName ? ` (${job.profileName})` : ''}: ` +
+      `${job.pathName} on ${mine.join(' and ')} ━━`,
   });
   try {
     const res = collector();
-    if (job.kind === 'meesho') await runMeesho({ body: job.body }, res);
-    else await run({ body: job.body }, res);
+    if (job.kind === 'meesho') await runMeesho({ body }, res);
+    else await run({ body }, res);
     // A refusal means it never began, and a run that never began never says it
     // finished — so the page would sit showing a run that is not happening, with
     // its button stuck on Add to queue and no way back short of a reload. Every
@@ -287,6 +337,9 @@ export async function runQueuedJob(job) {
         type: 'event',
         event: 'run-finished',
         pathName: job.pathName,
+        profileName: job.profileName || '',
+        storefronts: mine,
+        stillRunning: activeCount(),
         done: [],
         failed: [],
         report: [],
@@ -299,14 +352,18 @@ export async function runQueuedJob(job) {
       type: 'event',
       event: 'run-finished',
       pathName: job.pathName,
+      profileName: job.profileName || '',
+      storefronts: mine,
+      stillRunning: activeCount(),
       done: [],
       failed: [],
       report: [],
       error: err.message,
     });
-  } finally {
-    clearActiveRun();
   }
+  // The lane lock is the run's own: it is taken when that lane starts listing and
+  // given back the moment it stops, which is how the next path reaches this
+  // browser without waiting for the other one. Nothing to release here.
 }
 
 /**
@@ -385,6 +442,15 @@ router.delete('/queue/:id', (req, res) => {
 });
 
 router.delete('/queue', (_req, res) => res.json({ removed: clearQueue() }));
+
+/**
+ * The whole of POST /api/run, every storefront the body asks for, in one run.
+ *
+ * Exported so a check can drive a real run — lane split, events, report and all —
+ * without a socket or an HTTP server in front of it. The route above is the only
+ * caller in the app; the queue goes through runQueuedJob, one browser at a time.
+ */
+export { run as runRequest };
 
 async function run(req, res) {
   const {
@@ -624,6 +690,29 @@ async function run(req, res) {
    * A hundred images on Flipkart and Meesho used to be two hours end to end, one
    * after the other; it is now the longer of the two.
    */
+  /**
+   * This run's own stop check.
+   *
+   * Stop is a moment rather than a flag (see requestStop), and this run compares it
+   * against when it began. A lane that picks up the next path a moment after Stop
+   * was pressed for the one before it is not stopped by it, and the run that was
+   * actually running is — which a single shared flag could not tell apart once
+   * two of them could be in flight.
+   */
+  const startedAt = Date.now();
+  const stop = stopperFor(startedAt);
+  /**
+   * Who owns a bar on the page.
+   *
+   * A run's bars used to be cleared by storefront when it finished, which was right
+   * while a storefront belonged to one run at a time. It no longer does: Meesho can
+   * be four listings into the next path by the time Flipkart finishes this one, and
+   * clearing "the meesho bar" then wiped a bar belonging to somebody else — the
+   * count started again from nothing with no total against it. A run only clears
+   * the bars still stamped with its own name.
+   */
+  const runId = `${pathId}:${startedAt}`;
+
   const hub = storefronts.filter((s) => s !== 'meesho');
   const lanes = [];
   if (hub.length) lanes.push({ id: 'seller-hub', storefronts: hub });
@@ -631,17 +720,26 @@ async function run(req, res) {
   const parallel = lanes.length > 1;
 
   /**
+   * Does this line need to say who said it?
+   *
+   * Asked as the line is written, not once at the start, because a run no longer
+   * knows at the start how much company it will have. Two browsers that set off
+   * on one path end up on different paths — each its own single-lane run, each
+   * writing into the same log — and an untagged "listing 7/30" from either of
+   * them is unreadable. More than one browser listing means the line is tagged;
+   * a quiet night with one browser reads exactly as it did.
+   */
+  const crowded = () => parallel || activeCount() > 1;
+
+  /**
    * This storefront's voice in the log.
    *
-   * Two lanes talking into one log interleave, and "listing 7/30" means nothing
-   * when either of them could have said it. The storefront rides along on the
-   * message so the page can tag the line and count the right bar; the tag itself
-   * is only set when there is in fact more than one lane, so an ordinary run reads
-   * exactly as it did.
+   * The storefront rides along on the message whether or not the line is tagged,
+   * so the page can count the right bar either way.
    */
   const voice = (storefront) => ({
-    log: (text) => broadcast({ storefront, tag: parallel ? storefront : '', type: 'info', text }),
-    fail: (text) => broadcast({ storefront, tag: parallel ? storefront : '', type: 'error', text }),
+    log: (text) => broadcast({ storefront, tag: crowded() ? storefront : '', type: 'info', text }),
+    fail: (text) => broadcast({ storefront, tag: crowded() ? storefront : '', type: 'error', text }),
   });
   // Everything listed across every storefront, for the finishing event.
   const allDone = [];
@@ -689,6 +787,29 @@ async function run(req, res) {
      * a push does not yield.
      */
     const runLane = async (lane) => {
+      // The lane is this run's for as long as it is listing, and free the moment it
+      // is not — which is the whole point: Meesho handing its browser back while
+      // Flipkart is still going is what lets the queue start the next path on it.
+      //
+      // Unless the queue is holding that browser for a job of its own, which it
+      // does for the whole job rather than for each listing inside it: then the
+      // browser goes back to the queue, not to anybody who asks. The Run panel's
+      // reservation covers only the checks before listing starts, so that one is
+      // simply released.
+      const before = getActiveRun(lane.id);
+      setActiveRun(lane.id, { pathId, pathName: path.name, storefronts: lane.storefronts });
+      try {
+        await listLane(lane);
+      } finally {
+        if (before?.holds === 'job') setActiveRun(lane.id, before);
+        else clearActiveRun(lane.id);
+        // Whatever is waiting for this browser can have it now, without waiting for
+        // the other lane to finish its path.
+        drainLane(lane.id);
+      }
+    };
+
+    const listLane = async (lane) => {
       for (const storefront of lane.storefronts) {
         const { log, fail } = voice(storefront);
         if (storefronts.length > 1) log(`━━ ${storefront.toUpperCase()} ━━`);
@@ -706,6 +827,7 @@ async function run(req, res) {
           if (storefront === 'meesho') {
             const { listed, errors } = await runMeeshoBatch({
               path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log, profile,
+              stop, runId,
             });
             allDone.push(...listed);
             report.push({
@@ -720,8 +842,15 @@ async function run(req, res) {
 
           const done = [];
           const failed = [];
-          let { page } = await getSession(log, { stop: throwIfStopped });
-          broadcast({ storefront, type: 'event', event: 'batch-start', total: fronts.length });
+          let { page } = await getSession(log, { stop });
+          broadcast({
+            storefront,
+            type: 'event',
+            event: 'batch-start',
+            runId,
+            pathName: path.name,
+            total: fronts.length,
+          });
 
           // How many second chances each listing has had. Only the environment earns one.
           const retried = new Map();
@@ -735,7 +864,7 @@ async function run(req, res) {
 
             try {
               // Between listings: the cheapest place to stop, since nothing is half-built.
-              throwIfStopped();
+              stop();
 
               // SKUs are allocated per listing, so each one in the batch is unique.
               const resolved = await buildListing(path, i, storefront);
@@ -765,9 +894,9 @@ async function run(req, res) {
               for (let attempt = 1; ; attempt++) {
                 await L.selectVertical(page, wantedVertical, log, {
                   partner: storefront,
-                  stop: throwIfStopped,
+                  stop,
                 });
-                throwIfStopped();
+                stop();
                 await L.selectBrand(page, profile.brand || path.brand, log);
                 try {
                   L.assertStorefront(page, storefront);
@@ -777,14 +906,14 @@ async function run(req, res) {
                   log(`↻ ${err.message.split(' — ')[0]} — choosing the vertical again.`);
                 }
               }
-              throwIfStopped();
+              stop();
               // Checked before the images especially: a wrong image is the reason to stop,
               // and stopping here means nothing has been uploaded yet.
               await L.uploadImages(page, [front, ...shared], log);
-              throwIfStopped();
+              stop();
 
               await L.fillTabs(page, path, parent, log, { partner: storefront });
-              throwIfStopped();
+              stop();
               // Slots 2–5 per variant: the path's reused set, with any per-variant file
               // (typically the slot-4 pack-size shot) swapped in.
               const variantShared = {};
@@ -849,7 +978,7 @@ async function run(req, res) {
                 });
                 broadcast({
                   storefront,
-                  tag: parallel ? storefront : '',
+                  tag: crowded() ? storefront : '',
                   type: 'info',
                   text:
                     `Stopped during ${label}. Anything already on screen is left as a ` +
@@ -873,10 +1002,10 @@ async function run(req, res) {
                     `the part-built draft is left behind, delete it in the browser if it is not wanted.`,
                 );
                 try {
-                  await waitForNetwork({ log, stop: throwIfStopped });
+                  await waitForNetwork({ log, stop });
                   // The browser may have died with the machine. getSession relaunches it
                   // when the handle is stale and signs back in when the session expired.
-                  ({ page } = await getSession(log, { stop: throwIfStopped }));
+                  ({ page } = await getSession(log, { stop }));
                   retried.set(i, used + 1);
                   i -= 1;
                   continue;
@@ -900,7 +1029,7 @@ async function run(req, res) {
           const summary = `${done.length} listed${failed.length ? `, ${failed.length} failed` : ''}`;
           broadcast({
             storefront,
-            tag: parallel ? storefront : '',
+            tag: crowded() ? storefront : '',
             type: failed.length ? 'error' : 'success',
             text: sendToQc
               ? `${where}Batch finished — ${summary}. Sent to QC: ${done.map((d) => d.text).join(', ') || 'none'}`
@@ -964,6 +1093,16 @@ async function run(req, res) {
       type: 'event',
       event: 'run-finished',
       pathName: path.name,
+      // Whose run this was. The server used to read the seller off the last
+      // run-started it heard, which with two runs in flight is whichever started
+      // most recently — not necessarily this one.
+      profileName: profile.name,
+      // Which bars this run owned, and whether anything else is still listing. The
+      // page keeps a bar per storefront and a run no longer means the machine is
+      // idle afterwards: the other browser may be halfway through another path.
+      storefronts,
+      runId,
+      stillRunning: Math.max(0, activeCount() - lanes.length),
       done: allDone,
       // Every lane's failures, not the last one's. This used to be the counter the
       // storefront loop reused, which by the end held whichever storefront went

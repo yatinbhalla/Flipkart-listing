@@ -25,6 +25,11 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
   // own, or the figure above is the only thing on screen and it says nothing about
   // which of them is behind.
   const perLane = lanes.length > 1 ? lanes : [];
+  // The two browsers can be on different paths now: Meesho takes the next one from
+  // the queue the moment it is free, while Flipkart is still on the one before it.
+  // One name above both bars would then be the wrong name for one of them.
+  const names = [...new Set(perLane.map((l) => l.pathName).filter(Boolean))];
+  const together = names.length < 2;
 
   return (
     <div className="rounded-xl border border-fk-blue/30 bg-fk-blue/5 p-4">
@@ -49,7 +54,9 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
         )}
       </div>
 
-      {pathName && <p className="mb-2 truncate text-[11px] text-slate-600">{pathName}</p>}
+      {together && (pathName || names[0]) && (
+        <p className="mb-2 truncate text-[11px] text-slate-600">{names[0] || pathName}</p>
+      )}
 
       <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
         <div
@@ -69,6 +76,9 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
               </span>
               {lane.failed > 0 && <span className="ml-auto text-rose-600">{lane.failed} failed</span>}
             </div>
+            {!together && lane.pathName && (
+              <div className="truncate text-[10px] text-slate-500">{lane.pathName}</div>
+            )}
             <div className="mt-1 h-1 overflow-hidden rounded-full bg-slate-200">
               <div
                 className="h-full rounded-full bg-fk-blue/70 transition-all duration-500"
@@ -81,7 +91,9 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
 
       {perLane.length > 1 && (
         <p className="mt-2 text-[10px] text-slate-400">
-          Both at once, in their own browser windows.
+          {together
+            ? 'Both at once, in their own browser windows.'
+            : 'Each browser is on its own path — whichever finishes first takes the next one.'}
         </p>
       )}
 

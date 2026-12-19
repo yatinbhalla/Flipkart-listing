@@ -8,13 +8,16 @@
 export * from '../../src/browser/listing.js?real';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// Each Seller Hub step costs a little wall-clock. HUB_FIXTURE_PACE scales it, for
+// watching a run on the page rather than in a check.
+const PACE = Number(process.env.HUB_FIXTURE_PACE ?? 1);
 
 /** Raised by whatever the harness sets, so a lane can be made to fail on cue. */
 export const fault = { on: null };
 
 async function step(name, page, log, ms = 12) {
   if (fault.on === `${page.storefront}:${name}`) throw new Error(`${name} failed on purpose`);
-  await wait(ms);
+  await wait(ms * PACE);
   page.steps.push(name);
   log?.(`  ${name} (${page.storefront})`);
 }
