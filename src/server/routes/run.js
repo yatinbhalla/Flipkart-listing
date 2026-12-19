@@ -959,6 +959,7 @@ async function run(req, res) {
                 storefront,
                 type: 'event',
                 event: 'item-done',
+                runId,
                 index: i,
                 sku: parent.sku,
                 skus: listingSkus(resolved),
@@ -972,6 +973,7 @@ async function run(req, res) {
                   storefront,
                   type: 'event',
                   event: 'item-done',
+                  runId,
                   index: i,
                   ok: false,
                   error: 'stopped',
@@ -1011,7 +1013,7 @@ async function run(req, res) {
                   continue;
                 } catch (again) {
                   if (again instanceof RunStopped) {
-                    broadcast({ storefront, type: 'event', event: 'item-done', index: i, ok: false, error: 'stopped' });
+                    broadcast({ storefront, type: 'event', event: 'item-done', runId, index: i, ok: false, error: 'stopped' });
                     break;
                   }
                   log(`The browser would not come back: ${again.message}`);

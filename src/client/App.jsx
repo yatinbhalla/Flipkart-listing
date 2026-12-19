@@ -76,11 +76,23 @@ export default function App() {
     return () => window.removeEventListener('focus', onFocus);
   }, []);
 
+  /**
+   * Runs that have already reported in.
+   *
+   * The page hears run-finished and item-done as two separate effects, and when
+   * both land in one render React runs them in the order they are written here —
+   * so a run's last listing could arrive after its own ending and raise the very
+   * bar that ending had just taken down, a ghost reading "starting…" against a
+   * total of nothing. A run that has said it is over is not heard from again.
+   */
+  const finishedRuns = useRef(new Set());
+
   // The server announces run-finished over the socket so the button re-enables
   // even if the run ended in an error.
   useEffect(() => {
     const end = events['run-finished'];
     if (!end) return;
+    if (end.runId) finishedRuns.current.add(end.runId);
     // One run ending no longer means the machine is idle: the other browser may be
     // halfway through a different path. The server counts what is still listing,
     // because only it knows — the page hears the two runs as one stream.
@@ -127,8 +139,9 @@ export default function App() {
     setRunningPath(state.running ? state.pathName || '' : '');
     if (state.batch?.length) setRuns(state.batch);
     else if (state.lastRun?.report?.length) setRuns([state.lastRun]);
-    if (state.lanes?.length) setLanes(state.lanes);
-    else if (!state.running) setLanes([]);
+    // Whole, not merged: the server knows which browsers are listing and the page
+    // has just learnt it is behind.
+    setLanes(state.lanes || []);
   }, [events['run-state']]);
 
   // A queued run starts on the server's own initiative, so the page is told rather
@@ -152,6 +165,7 @@ export default function App() {
   useEffect(() => {
     const start = events['batch-start'];
     if (!start) return;
+    if (start.runId && finishedRuns.current.has(start.runId)) return;
     const where = start.storefront || 'run';
     const fresh = {
       storefront: where,
@@ -177,6 +191,7 @@ export default function App() {
   useEffect(() => {
     const item = events['item-done'];
     if (!item) return;
+    if (item.runId && finishedRuns.current.has(item.runId)) return;
     const where = item.storefront || 'run';
     const tick = (row) => ({
       ...row,
@@ -246,8 +261,7 @@ export default function App() {
         setRunningPath(state.running ? state.pathName || '' : '');
         if (state.batch?.length) setRuns(state.batch);
         else if (state.lastRun?.report?.length) setRuns([state.lastRun]);
-        if (state.lanes?.length) setLanes(state.lanes);
-        else if (!state.running) setLanes([]);
+        setLanes(state.lanes || []);
       })
       .catch(() => {});
     // Functional update, because refresh runs from a listener whose closure holds
@@ -455,7 +469,7 @@ export default function App() {
 
           <aside className="space-y-4">
             <RunProgress running={running} pathName={runningPath} progress={progress} lanes={lanes} />
-            <RunReport runs={runs} onDismiss={() => setRuns([])} />
+            <RunReport runs={runs} running={running} onDismiss={() => setRuns([])} />
             <QueuePanel
               jobs={queue}
               onRemove={(id) =>

@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 
 const STORE_LABEL = { flipkart: 'Flipkart', shopsy: 'Shopsy', meesho: 'Meesho' };
+// A fixed reading order. The rows arrive in the order the browsers finished, which
+// differs from path to path now that each one works at its own pace — so the same
+// three storefronts came out in a different order under every path.
+const STORE_ORDER = ['flipkart', 'shopsy', 'meesho'];
+const inOrder = (rows = []) =>
+  [...rows].sort((a, b) => STORE_ORDER.indexOf(a.storefront) - STORE_ORDER.indexOf(b.storefront));
 
 const totals = (runs) =>
   runs.reduce(
@@ -31,7 +37,7 @@ const totals = (runs) =>
  * ends and survives a reload, because the question it answers — did last night do
  * what I asked — is asked in the morning.
  */
-export default function RunReport({ runs, onDismiss }) {
+export default function RunReport({ runs, running, onDismiss }) {
   // Which storefront of which run is expanded, keyed by both: two paths in one batch
   // both have a Meesho row, and keying by storefront alone opened them together.
   const [open, setOpen] = useState(null);
@@ -46,7 +52,12 @@ export default function RunReport({ runs, onDismiss }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4">
       <div className="mb-2 flex items-baseline gap-2">
-        <h3 className="text-sm font-semibold">{many ? 'Last batch' : 'Last run'}</h3>
+        {/* "Last" is wrong while a browser is still working: with a queue, paths
+            finish and land here all night, and the seller looking at 2am is
+            reading tonight's list, not yesterday's. */}
+        <h3 className="text-sm font-semibold">
+          {running ? (many ? 'This batch' : 'This run') : many ? 'Last batch' : 'Last run'}
+        </h3>
         <span
           className={`text-[11px] font-medium ${
             failed || refused ? 'text-amber-700' : 'text-emerald-700'
@@ -56,6 +67,7 @@ export default function RunReport({ runs, onDismiss }) {
           {listed} listed
           {failed > 0 && ` · ${failed} failed`}
           {refused > 0 && ` · ${refused} never started`}
+          {running && ' · still listing'}
         </span>
         <button
           type="button"
@@ -68,7 +80,7 @@ export default function RunReport({ runs, onDismiss }) {
 
       <ul className={many ? 'space-y-2' : 'space-y-1'}>
         {list.map((run, runIndex) => {
-          const rows = run.report || [];
+          const rows = inOrder(run.report);
           const body = (
             <ul className="space-y-1">
               {rows.map((r) => {
@@ -156,7 +168,10 @@ export default function RunReport({ runs, onDismiss }) {
           wrong one. */}
       {list[list.length - 1]?.at && (
         <p className="mt-2 text-[10px] text-slate-400">
-          finished {new Date(list[list.length - 1].at).toLocaleString()}
+          {/* While a browser is still listing, nothing is finished: this is when
+              the path above it landed here. */}
+          {running ? 'last one in at ' : 'finished '}
+          {new Date(list[list.length - 1].at).toLocaleString()}
           {!many &&
             list[0].report?.length > 0 &&
             ` · ${list[0].report.length} storefront${list[0].report.length === 1 ? '' : 's'}`}

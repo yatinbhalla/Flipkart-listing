@@ -48,7 +48,7 @@ export async function runMeeshoBatch({ fronts, log, path, runId = '' }) {
     log?.(`  meesho listing ${i + 1}/${fronts.length}`);
     await wait(pace.perListing);
     listed.push(`meesho ${i + 1}`);
-    broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', index: i, ok: true });
+    broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', runId, index: i, ok: true });
   }
   return { listed, errors };
 }

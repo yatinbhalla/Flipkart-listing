@@ -125,6 +125,22 @@ console.log('\nTwo paths, both storefronts');
   ok('the night is called over exactly once', drained.length === 1, `${drained.length} times`);
   ok('the last word comes after the last listing', drained[0]?.at >= started.at(-1)?.at);
   ok('the queue is empty afterwards', queue.listQueue().length === 0);
+
+  // The page hears a run's ending and its last listing as two separate things, and
+  // when both land in one render it needs to know which run each belongs to —
+  // otherwise a finished run's last tick raises the bar its ending just took down.
+  const ticks = events.filter((e) => e.event === 'item-done');
+  ok('every listing says which run it belongs to', ticks.length > 0 && ticks.every((e) => e.runId));
+  const ids = new Set(events.filter((e) => e.event === 'batch-start').map((e) => e.runId));
+  ok(
+    'and it is a run that announced itself',
+    ticks.every((e) => ids.has(e.runId)),
+    JSON.stringify([...new Set(ticks.map((e) => e.runId))]),
+  );
+  ok(
+    'the ending carries the same one',
+    events.filter((e) => e.event === 'run-finished').every((e) => !e.runId || ids.has(e.runId)),
+  );
 }
 
 console.log('\nA path for one storefront, queued behind one for both');
