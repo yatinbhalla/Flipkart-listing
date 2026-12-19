@@ -66,3 +66,20 @@ export function archivedBlocker(path) {
     `Restore it from the Archived list before listing it.`
   );
 }
+
+/**
+ * How long the second lane waits before it opens its browser.
+ *
+ * Two Chromium instances cold-starting on the same second is enough contention
+ * that Seller Hub's first paint misses the check that decides whether the page
+ * came up at all: measured here, Flipkart alone was signed in seven seconds after
+ * launch, and alongside Meesho it printed "Seller Hub came up blank — the
+ * connection looks down" and took fourteen to nineteen. It recovered both times —
+ * that retry is exactly what it is for — but the run is hours long and the pause
+ * costs nothing, so the lanes start a few seconds apart and neither has to.
+ *
+ * Settable from the environment — LANE_STAGGER_MS=0 to start them together on a
+ * machine that does not need the pause, and a few milliseconds in the checks,
+ * whose fixture listings are over before a real browser would have opened.
+ */
+export const LANE_STAGGER_MS = Number(process.env.LANE_STAGGER_MS ?? 4000);

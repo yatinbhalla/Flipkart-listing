@@ -7,6 +7,11 @@
  */
 import path from 'path';
 
+// Everything the app's other routes import, unchanged — they read and write the
+// working directory, which for a fixture run is a scratch folder. Only what a run
+// itself leans on is replaced below; a local export wins over the star.
+export * from '../../src/server/store.js?real';
+
 export const SHARED_SLOTS = ['img2', 'img3', 'img4', 'img5'];
 const IMAGES = process.env.FIXTURE_IMAGES || '.';
 const slot = (name) => path.join(IMAGES, `${name}.png`);
@@ -45,7 +50,14 @@ export const CONFIG = {
       stock: 100,
       sizeInches: { width: '40', length: '60' },
       weightGrams: 200,
-      copy: { title: 'Fixture listing', description: 'Nothing is listed by this.' },
+      // Shaped like real stored copy — the Copy panel renders every field of it.
+      copy: {
+        title: 'Fixture listing',
+        description: 'Nothing is listed by this.',
+        keyFeatures: ['Nothing is listed', 'Nothing is uploaded'],
+        searchKeywords: ['fixture', 'nothing'],
+        specs: [{ label: 'Material', value: 'None' }],
+      },
     },
   ],
 };

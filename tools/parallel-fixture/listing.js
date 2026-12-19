@@ -5,6 +5,8 @@
  * storefronts from one that does not — which is the whole point of the change under
  * test. Nothing here touches a browser, a page or an account.
  */
+export * from '../../src/browser/listing.js?real';
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Raised by whatever the harness sets, so a lane can be made to fail on cue. */

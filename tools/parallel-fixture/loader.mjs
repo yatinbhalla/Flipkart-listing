@@ -10,13 +10,15 @@
  * else (the queue, the price jitter, the partner table, the outage helpers) is the
  * real thing.
  */
-import { pathToFileURL } from 'url';
-import path from 'path';
 
-const HERE = pathToFileURL(path.resolve('tools/parallel-fixture') + path.sep).href;
+// Its own directory, not the working one: the fixture server runs from a scratch
+// folder so that the data it writes is not the seller's.
+const HERE = new URL('./', import.meta.url).href;
 
+// server.mjs keeps the real server — the real Express app, the real socket — and
+// swaps only what would open a browser or touch the seller's own data.
 const SWAP = {
-  '/src/server/index.js': 'index.js',
+  ...(process.env.PARALLEL_REAL_SERVER ? {} : { '/src/server/index.js': 'index.js' }),
   '/src/server/store.js': 'store.js',
   '/src/server/profiles.js': 'profiles.js',
   '/src/browser/session.js': 'session.js',
@@ -25,6 +27,10 @@ const SWAP = {
 };
 
 export async function resolve(specifier, context, next) {
+  // `...?real` is how a fixture reaches the module it stands in for, so it can
+  // re-export everything it does not need to change. The query makes it a
+  // different module URL, so there is no loop.
+  if (specifier.endsWith('?real')) return next(specifier, context);
   const resolved = await next(specifier, context);
   const url = resolved.url.replace(/\\/g, '/');
   for (const [suffix, stub] of Object.entries(SWAP)) {

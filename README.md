@@ -422,10 +422,20 @@ their lane.
   reports its own row even when it could not start, so the morning's report never
   silently omits one. Stop still ends both at their next step.
 
-`node tools/check-parallel.mjs` drives the real run route with the browser, the
-Meesho batch and the path store swapped for fixtures: it proves the two lanes
-overlap, that Flipkart and Shopsy do not, that a dead lane leaves the other one
-listing, and that sixty concurrent SKU allocations all reach the ledger.
+- **The two browsers do not cold-start together.** Measured here: Flipkart alone
+  was signed in 7s after launch; launched alongside Meesho it printed *"Seller Hub
+  came up blank — the connection looks down"* and took 14–19s. It recovered both
+  times — that retry is what it is for — but the second lane now waits
+  `LANE_STAGGER_MS` (4s, `LANE_STAGGER_MS=0` to disable) before opening its
+  browser, and both come up at their solo speed.
+
+**Checking it.**
+
+| Check | What it covers |
+|---|---|
+| `node tools/check-parallel.mjs` | 31 checks. Drives the real run route with the browser, the Meesho batch and the path store swapped for fixtures: the lanes overlap, Flipkart and Shopsy do not, the stagger is applied, a dead lane leaves the other listing, Stop ends both cleanly, and sixty concurrent SKU allocations all reach the ledger |
+| `node tools/check-two-browsers.mjs` | The part fixtures cannot answer: opens the real Flipkart and Meesho sessions at once, reports where each landed, closes them. Lists nothing, fills nothing, submits nothing |
+| `PORT=5181 node tools/parallel-fixture/server.mjs` | The real server — real routes, real queue, real socket — with the browser taken out, so a real `POST /api/run` can be watched on the page without listing anything. Run it from a scratch directory |
 
 > Two Chromium windows means roughly twice the memory of one run. It is comfortable
 > on this machine; if it ever is not, picking one storefront at a time is still a

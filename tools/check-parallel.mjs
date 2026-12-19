@@ -49,6 +49,12 @@ for (const [i, name] of ['img2.png', 'img3.png', 'img4.png', 'img5.png'].entries
 const fronts = [];
 for (let i = 0; i < 4; i++) fronts.push(await write(`front-${i}.png`, 100 + i));
 
+// The lanes start a few seconds apart in a real run, so two cold Chromium starts
+// do not collide (see LANE_STAGGER_MS). Nothing here opens a browser and a whole
+// fixture batch is over in half a second, so the wait is cut right down — far
+// enough to still be measured below, short enough that the lanes still overlap.
+process.env.LANE_STAGGER_MS = '150';
+
 // Absolute throughout: a relative specifier here would resolve against tools/,
 // and the loader matches on the resolved path.
 const mod = (rel) => pathToFileURL(path.resolve(rel)).href;
@@ -105,6 +111,13 @@ console.log('\nFlipkart and Meesho together');
   const { events, ms } = await run(['flipkart', 'meesho']);
   const s = spans(events);
   ok('both storefronts announced a batch', Boolean(s.flipkart && s.meesho));
+  // Not the same instant: two cold Chromium starts together cost Seller Hub its
+  // first paint, which it then has to retry. See LANE_STAGGER_MS.
+  ok(
+    'the second lane waited before it opened anything',
+    s.meesho.from - s.flipkart.from >= 100,
+    `${s.meesho.from - s.flipkart.from}ms apart`,
+  );
   ok('their listing runs overlap in time', overlap(s.flipkart, s.meesho));
   const serial = (s.flipkart.to - s.flipkart.from) + (s.meesho.to - s.meesho.from);
   ok(

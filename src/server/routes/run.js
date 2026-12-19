@@ -20,7 +20,7 @@ import {
 } from '../store.js';
 import { getSession } from '../../browser/session.js';
 import * as L from '../../browser/listing.js';
-import { MAX_BATCH, variantNeedsImage, archivedBlocker } from '../constants.js';
+import { MAX_BATCH, variantNeedsImage, archivedBlocker, LANE_STAGGER_MS } from '../constants.js';
 import { describeListing, listingSkus, fitModelName } from '../format.js';
 import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.js';
 import { jitterPrice } from '../price.js';
@@ -942,7 +942,14 @@ async function run(req, res) {
     // allSettled, not all: a lane that throws must not take the other one's
     // listings down with it. Flipkart asking for an OTP at midnight is exactly the
     // sort of thing that ends one lane and should leave the other listing.
-    const ran = await Promise.allSettled(lanes.map(runLane));
+    const ran = await Promise.allSettled(
+      // A few seconds apart, not the same instant: see LANE_STAGGER_MS. Only the
+      // second lane waits, and only to open its browser.
+      lanes.map(async (lane, i) => {
+        if (i) await new Promise((r) => setTimeout(r, i * LANE_STAGGER_MS));
+        return runLane(lane);
+      }),
+    );
     for (const [i, outcome] of ran.entries()) {
       if (outcome.status === 'rejected' && !(outcome.reason instanceof RunStopped)) {
         fail(`${lanes[i].storefronts.join(' / ')} stopped: ${outcome.reason?.message || outcome.reason}`);

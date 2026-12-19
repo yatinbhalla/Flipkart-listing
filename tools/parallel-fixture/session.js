@@ -4,6 +4,8 @@
  * It also records when the Seller Hub browser was in use, which is what proves the
  * two lanes are in different browsers rather than taking turns in one.
  */
+export * from '../../src/browser/session.js?real';
+
 export const opened = [];
 
 /** Set by the harness to make the Seller Hub browser refuse to open. */

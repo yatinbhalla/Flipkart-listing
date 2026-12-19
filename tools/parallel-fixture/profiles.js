@@ -1,4 +1,6 @@
 /** Stands in for src/server/profiles.js: one seller, nothing to look up on disk. */
+export * from '../../src/server/profiles.js?real';
+
 export const DEFAULT_PROFILE_ID = 'test-profile';
 const PROFILE = {
   id: 'test-profile',
