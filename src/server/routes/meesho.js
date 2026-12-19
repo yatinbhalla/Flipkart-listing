@@ -168,7 +168,7 @@ export async function runMeeshoBatch({
     extras[v.key] = await reusedImages(pathId, v === path.variants[0] ? null : v.key);
   }
   let { page } = await getMeeshoSession(log, { account: meeshoAccount(profile) });
-  broadcast({ type: 'event', event: 'batch-start', total: fronts.length });
+  broadcast({ storefront: 'meesho', type: 'event', event: 'batch-start', total: fronts.length });
 
   // Second chances, and only for the environment. Same reasoning as the Flipkart
   // batch: a catalogue that broke because the machine slept has to be built again,
@@ -221,7 +221,7 @@ export async function runMeeshoBatch({
           seen.set(h, k);
         }
 
-        broadcast({ type: 'event', event: 'item-start', index: i, total: fronts.length, sku });
+        broadcast({ storefront: 'meesho', type: 'event', event: 'item-start', index: i, total: fronts.length, sku });
         log(`── ${label} · ${products.map((p) => `${p.sku} ₹${p.meesho.sellingPrice}`).join(' · ')} ──`);
 
         throwIfStopped();
@@ -239,12 +239,13 @@ export async function runMeeshoBatch({
           errors.push(result.problems.join('; '));
           broadcast({ type: 'error', text: `${label} refused: ${result.problems.join('; ')}` });
         }
-        broadcast({ type: 'event', event: 'item-done', index: i, ok: result.ok, sku });
+        broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', index: i, ok: result.ok, sku });
       } catch (err) {
         // A stop is a decision, not a failure.
         if (err instanceof RunStopped) {
-          broadcast({ type: 'event', event: 'item-done', index: i, ok: false, sku });
+          broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', index: i, ok: false, sku });
           broadcast({
+            storefront: 'meesho',
             type: 'info',
             text: `Stopped during ${label}. A part-built catalogue may be left on screen.`,
           });
@@ -263,7 +264,7 @@ export async function runMeeshoBatch({
             continue;
           } catch (again) {
             if (again instanceof RunStopped) {
-              broadcast({ type: 'event', event: 'item-done', index: i, ok: false, sku });
+              broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', index: i, ok: false, sku });
               break;
             }
             log(`The supplier panel would not come back: ${again.message}`);
@@ -274,11 +275,12 @@ export async function runMeeshoBatch({
         // worth listing, and the SKU it burned is already recorded either way.
         errors.push(err.message);
         broadcast({ type: 'error', text: `${label} failed: ${err.message}` });
-        broadcast({ type: 'event', event: 'item-done', index: i, ok: false, sku });
+        broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', index: i, ok: false, sku });
       }
     }
 
     broadcast({
+      storefront: 'meesho',
       type: done.length ? 'success' : 'error',
       text: done.length
         ? `Meesho: ${done.length}/${fronts.length} ${submit ? 'submitted' : 'filled'} — ${done.join(', ')}`

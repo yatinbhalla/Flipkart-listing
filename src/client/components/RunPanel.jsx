@@ -987,8 +987,9 @@ export default function RunPanel({ path, profile, running, runningPath, progress
         <h3 className="text-sm font-semibold">Storefront</h3>
         <p className="mt-1 text-xs text-slate-500">
           Each storefront is a separate catalogue. Pick more than one and the same images
-          are listed on each in turn, in the order picked — every listing still gets its
-          own SKU.
+          are listed on each — every listing still gets its own SKU. Meesho runs
+          alongside in its own browser window; Flipkart and Shopsy take turns, because
+          they are one Seller Hub.
         </p>
         <div className="mt-2 flex gap-2">
           {[

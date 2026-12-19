@@ -609,8 +609,40 @@ async function run(req, res) {
 
   const log = (text) => broadcast({ type: 'info', text });
   const fail = (text) => broadcast({ type: 'error', text });
-  const done = [];
-  const failed = [];
+
+  /**
+   * Which browser each storefront is listed in.
+   *
+   * Flipkart and Shopsy are two catalogues of one Seller Hub account, reached by
+   * switching the partner inside a single signed-in browser profile — so they can
+   * only take turns, and a second copy of that profile cannot be opened at all
+   * (Chromium locks the directory, and the sign-in is OTP-gated anyway). Meesho is
+   * a different account in a different profile with its own window, which has
+   * nothing to say to the other one.
+   *
+   * So the storefronts are grouped by browser, and the groups run at the same time.
+   * A hundred images on Flipkart and Meesho used to be two hours end to end, one
+   * after the other; it is now the longer of the two.
+   */
+  const hub = storefronts.filter((s) => s !== 'meesho');
+  const lanes = [];
+  if (hub.length) lanes.push({ id: 'seller-hub', storefronts: hub });
+  if (storefronts.includes('meesho')) lanes.push({ id: 'meesho', storefronts: ['meesho'] });
+  const parallel = lanes.length > 1;
+
+  /**
+   * This storefront's voice in the log.
+   *
+   * Two lanes talking into one log interleave, and "listing 7/30" means nothing
+   * when either of them could have said it. The storefront rides along on the
+   * message so the page can tag the line and count the right bar; the tag itself
+   * is only set when there is in fact more than one lane, so an ordinary run reads
+   * exactly as it did.
+   */
+  const voice = (storefront) => ({
+    log: (text) => broadcast({ storefront, tag: parallel ? storefront : '', type: 'info', text }),
+    fail: (text) => broadcast({ storefront, tag: parallel ? storefront : '', type: 'error', text }),
+  });
   // Everything listed across every storefront, for the finishing event.
   const allDone = [];
   /**
@@ -647,216 +679,274 @@ async function run(req, res) {
       log(`Repeating ${selected.length} image(s) × ${cycles} = ${fronts.length} listings.`);
     }
 
-    for (const storefront of storefronts) {
-      // Each storefront gets the whole batch before the next one starts.
-      if (storefronts.length > 1) log(`━━ ${storefront.toUpperCase()} ━━`);
+    /**
+     * One lane: its storefronts, one after another, in its own browser.
+     *
+     * Everything a lane touches past this point is its own — its page, its
+     * counters, its retry tally. What the two share is read-only (the images, the
+     * path) or serialised behind its own lock (the SKU ledger). `report` and
+     * `allDone` are appended from both, which is safe: this is one event loop, and
+     * a push does not yield.
+     */
+    const runLane = async (lane) => {
+      for (const storefront of lane.storefronts) {
+        const { log, fail } = voice(storefront);
+        if (storefronts.length > 1) log(`━━ ${storefront.toUpperCase()} ━━`);
 
-      if (storefront === 'meesho') {
-        const { listed, errors } = await runMeeshoBatch({
-          path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log, profile,
-        });
-        allDone.push(...listed);
-        report.push({
-          storefront,
-          listed: listed.length,
-          failed: errors.length,
-          items: listed,
-          errors,
-        });
-        continue;
-      }
-
-      done.length = 0;
-      failed.length = 0;
-      let { page } = await getSession(log, { stop: throwIfStopped });
-      broadcast({ type: 'event', event: 'batch-start', total: fronts.length });
-
-    // How many second chances each listing has had. Only the environment earns one.
-    const retried = new Map();
-
-    for (let i = 0; i < fronts.length; i++) {
-      const front = fronts[i];
-      const label = `listing ${i + 1}/${fronts.length}`;
-      // Taken before the work, read in the catch: it is the only way to tell a
-      // listing that failed from one that was interrupted by a sleeping machine.
-      const mark = sleepMark();
-
-      try {
-        // Between listings: the cheapest place to stop, since nothing is half-built.
-        throwIfStopped();
-
-        // SKUs are allocated per listing, so each one in the batch is unique.
-        const resolved = await buildListing(path, i, storefront);
-        const parent = resolved[0];
-        broadcast({
-          type: 'event',
-          event: 'item-start',
-          index: i,
-          total: fronts.length,
-          sku: parent.sku,
-          skus: listingSkus(resolved),
-        });
-        log(`── ${label} · ${describeListing(resolved)} ──`);
-
-        // A path may pin the full category path for either storefront. Addressing a
-        // vertical by its whole branch rather than a leaf name is what stops two
-        // same-named leaves in different branches being confused for each other.
-        const wantedVertical =
-          storefront === 'shopsy'
-            ? path.shopsyVerticalPath || verticalFor(path.vertical, storefront)
-            : path.verticalPath || path.vertical;
-        // Twice at most. The Flipkart/Shopsy switch can flip back to the storefront
-        // used last after it has been set, and the other storefront's form then opens
-        // under the same vertical name. Nothing is uploaded until after this, so going
-        // back and choosing again costs half a minute — failing cost the listing.
-        for (let attempt = 1; ; attempt++) {
-          await L.selectVertical(page, wantedVertical, log, {
-            partner: storefront,
-            stop: throwIfStopped,
-          });
-          throwIfStopped();
-          await L.selectBrand(page, profile.brand || path.brand, log);
-          try {
-            L.assertStorefront(page, storefront);
-            break;
-          } catch (err) {
-            if (attempt >= 2) throw err;
-            log(`↻ ${err.message.split(' — ')[0]} — choosing the vertical again.`);
-          }
-        }
-        throwIfStopped();
-        // Checked before the images especially: a wrong image is the reason to stop,
-        // and stopping here means nothing has been uploaded yet.
-        await L.uploadImages(page, [front, ...shared], log);
-        throwIfStopped();
-
-        await L.fillTabs(page, path, parent, log, { partner: storefront });
-        throwIfStopped();
-        // Slots 2–5 per variant: the path's reused set, with any per-variant file
-        // (typically the slot-4 pack-size shot) swapped in.
-        const variantShared = {};
-        for (const v of path.variants.slice(1)) {
-          variantShared[v.key] = await variantSharedImagePaths(pathId, v.key, shared);
-        }
-        // This listing's slice of the batch: the i-th Front View for each variant.
-        const listingVariantImages = {};
-        for (const v of imageVariants) listingVariantImages[v.key] = variantFronts[v.key][i];
-        const { variants: onStorefront, columns } = variantsFor(
-          resolved, path.variantColumns, storefront, path.vertical,
-        );
-        await L.fillVariants(
-          page, onStorefront, log, columns, listingVariantImages, shared, variantShared,
-        );
-
-        const { states, problems, ready } = await L.verifyReady(page);
-        broadcast({ type: 'event', event: 'tabs', states });
-
-        if (!ready) {
-          throw new Error(`Not ready for QC — ${problems.join('; ')}`);
-        }
-        log(`✓ ${label}: all tabs green.`);
-
-        // The draft's own address — its requestId is what reopens it. Without this a
-        // draft left for review can only be found again by hunting Listings in
-        // Progress, and send-to-qc takes exactly this URL.
-        const draftUrl = page.url();
-        if (sendToQc) {
-          await L.sendToQc(page, log);
-        } else {
-          log(`${label}: draft complete — not submitted (QC opt-in is off). Draft: ${draftUrl}`);
-        }
-
-        done.push({
-          sku: parent.sku,
-          text: describeListing(resolved),
-          skus: listingSkus(resolved),
-          url: draftUrl,
-        });
-        log(`${label} done: ${describeListing(resolved)}`);
-        broadcast({
-          type: 'event',
-          event: 'item-done',
-          index: i,
-          sku: parent.sku,
-          skus: listingSkus(resolved),
-          ok: true,
-        });
-      } catch (err) {
-        // A stop is a decision, not a failure: end the batch quietly rather than
-        // logging it as an error and pressing on to the next image.
-        if (err instanceof RunStopped) {
-          broadcast({
-            type: 'event',
-            event: 'item-done',
-            index: i,
-            ok: false,
-            error: 'stopped',
-          });
-          broadcast({
-            type: 'info',
-            text:
-              `Stopped during ${label}. Anything already on screen is left as a ` +
-              `part-built draft — delete it in the browser if it is not wanted.`,
-          });
-          break;
-        }
-        // Was it this listing that was wrong, or the machine it was running on?
-        //
-        // Two overnight batches have been interrupted by the house: the machine
-        // slept for three hours mid-navigation one night and six the next, and the
-        // listing that was in flight each time died on a form whose dropdowns had
-        // emptied underneath it — "Available: / / / /" with every option blank.
-        // Nothing was wrong with the listing. Nobody was awake to re-run it.
-        const why = interruptionReason(err, sleptSince(mark));
-        const used = retried.get(i) || 0;
-
-        if (why && used < 2) {
-          log(
-            `⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — ` +
-              `the part-built draft is left behind, delete it in the browser if it is not wanted.`,
-          );
-          try {
-            await waitForNetwork({ log, stop: throwIfStopped });
-            // The browser may have died with the machine. getSession relaunches it
-            // when the handle is stale and signs back in when the session expired.
-            ({ page } = await getSession(log, { stop: throwIfStopped }));
-            retried.set(i, used + 1);
-            i -= 1;
+        /**
+         * Per storefront, so one that cannot even start still says so.
+         *
+         * A storefront that throws before its first listing — Flipkart wanting an
+         * OTP, a browser that will not launch — used to leave no row in the report
+         * at all: the morning's summary showed Meesho's thirty and simply omitted
+         * Flipkart, as though it had never been asked for. The row is worth more
+         * than its absence.
+         */
+        try {
+          if (storefront === 'meesho') {
+            const { listed, errors } = await runMeeshoBatch({
+              path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log, profile,
+            });
+            allDone.push(...listed);
+            report.push({
+              storefront,
+              listed: listed.length,
+              failed: errors.length,
+              items: listed,
+              errors,
+            });
             continue;
-          } catch (again) {
-            if (again instanceof RunStopped) {
-              broadcast({ type: 'event', event: 'item-done', index: i, ok: false, error: 'stopped' });
-              break;
-            }
-            log(`The browser would not come back: ${again.message}`);
           }
+
+          const done = [];
+          const failed = [];
+          let { page } = await getSession(log, { stop: throwIfStopped });
+          broadcast({ storefront, type: 'event', event: 'batch-start', total: fronts.length });
+
+          // How many second chances each listing has had. Only the environment earns one.
+          const retried = new Map();
+
+          for (let i = 0; i < fronts.length; i++) {
+            const front = fronts[i];
+            const label = `listing ${i + 1}/${fronts.length}`;
+            // Taken before the work, read in the catch: it is the only way to tell a
+            // listing that failed from one that was interrupted by a sleeping machine.
+            const mark = sleepMark();
+
+            try {
+              // Between listings: the cheapest place to stop, since nothing is half-built.
+              throwIfStopped();
+
+              // SKUs are allocated per listing, so each one in the batch is unique.
+              const resolved = await buildListing(path, i, storefront);
+              const parent = resolved[0];
+              broadcast({
+                storefront,
+                type: 'event',
+                event: 'item-start',
+                index: i,
+                total: fronts.length,
+                sku: parent.sku,
+                skus: listingSkus(resolved),
+              });
+              log(`── ${label} · ${describeListing(resolved)} ──`);
+
+              // A path may pin the full category path for either storefront. Addressing a
+              // vertical by its whole branch rather than a leaf name is what stops two
+              // same-named leaves in different branches being confused for each other.
+              const wantedVertical =
+                storefront === 'shopsy'
+                  ? path.shopsyVerticalPath || verticalFor(path.vertical, storefront)
+                  : path.verticalPath || path.vertical;
+              // Twice at most. The Flipkart/Shopsy switch can flip back to the storefront
+              // used last after it has been set, and the other storefront's form then opens
+              // under the same vertical name. Nothing is uploaded until after this, so going
+              // back and choosing again costs half a minute — failing cost the listing.
+              for (let attempt = 1; ; attempt++) {
+                await L.selectVertical(page, wantedVertical, log, {
+                  partner: storefront,
+                  stop: throwIfStopped,
+                });
+                throwIfStopped();
+                await L.selectBrand(page, profile.brand || path.brand, log);
+                try {
+                  L.assertStorefront(page, storefront);
+                  break;
+                } catch (err) {
+                  if (attempt >= 2) throw err;
+                  log(`↻ ${err.message.split(' — ')[0]} — choosing the vertical again.`);
+                }
+              }
+              throwIfStopped();
+              // Checked before the images especially: a wrong image is the reason to stop,
+              // and stopping here means nothing has been uploaded yet.
+              await L.uploadImages(page, [front, ...shared], log);
+              throwIfStopped();
+
+              await L.fillTabs(page, path, parent, log, { partner: storefront });
+              throwIfStopped();
+              // Slots 2–5 per variant: the path's reused set, with any per-variant file
+              // (typically the slot-4 pack-size shot) swapped in.
+              const variantShared = {};
+              for (const v of path.variants.slice(1)) {
+                variantShared[v.key] = await variantSharedImagePaths(pathId, v.key, shared);
+              }
+              // This listing's slice of the batch: the i-th Front View for each variant.
+              const listingVariantImages = {};
+              for (const v of imageVariants) listingVariantImages[v.key] = variantFronts[v.key][i];
+              const { variants: onStorefront, columns } = variantsFor(
+                resolved, path.variantColumns, storefront, path.vertical,
+              );
+              await L.fillVariants(
+                page, onStorefront, log, columns, listingVariantImages, shared, variantShared,
+              );
+
+              const { states, problems, ready } = await L.verifyReady(page);
+              broadcast({ storefront, type: 'event', event: 'tabs', states });
+
+              if (!ready) {
+                throw new Error(`Not ready for QC — ${problems.join('; ')}`);
+              }
+              log(`✓ ${label}: all tabs green.`);
+
+              // The draft's own address — its requestId is what reopens it. Without this a
+              // draft left for review can only be found again by hunting Listings in
+              // Progress, and send-to-qc takes exactly this URL.
+              const draftUrl = page.url();
+              if (sendToQc) {
+                await L.sendToQc(page, log);
+              } else {
+                log(`${label}: draft complete — not submitted (QC opt-in is off). Draft: ${draftUrl}`);
+              }
+
+              done.push({
+                sku: parent.sku,
+                text: describeListing(resolved),
+                skus: listingSkus(resolved),
+                url: draftUrl,
+              });
+              log(`${label} done: ${describeListing(resolved)}`);
+              broadcast({
+                storefront,
+                type: 'event',
+                event: 'item-done',
+                index: i,
+                sku: parent.sku,
+                skus: listingSkus(resolved),
+                ok: true,
+              });
+            } catch (err) {
+              // A stop is a decision, not a failure: end the batch quietly rather than
+              // logging it as an error and pressing on to the next image.
+              if (err instanceof RunStopped) {
+                broadcast({
+                  storefront,
+                  type: 'event',
+                  event: 'item-done',
+                  index: i,
+                  ok: false,
+                  error: 'stopped',
+                });
+                broadcast({
+                  storefront,
+                  tag: parallel ? storefront : '',
+                  type: 'info',
+                  text:
+                    `Stopped during ${label}. Anything already on screen is left as a ` +
+                    `part-built draft — delete it in the browser if it is not wanted.`,
+                });
+                break;
+              }
+              // Was it this listing that was wrong, or the machine it was running on?
+              //
+              // Two overnight batches have been interrupted by the house: the machine
+              // slept for three hours mid-navigation one night and six the next, and the
+              // listing that was in flight each time died on a form whose dropdowns had
+              // emptied underneath it — "Available: / / / /" with every option blank.
+              // Nothing was wrong with the listing. Nobody was awake to re-run it.
+              const why = interruptionReason(err, sleptSince(mark));
+              const used = retried.get(i) || 0;
+
+              if (why && used < 2) {
+                log(
+                  `⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — ` +
+                    `the part-built draft is left behind, delete it in the browser if it is not wanted.`,
+                );
+                try {
+                  await waitForNetwork({ log, stop: throwIfStopped });
+                  // The browser may have died with the machine. getSession relaunches it
+                  // when the handle is stale and signs back in when the session expired.
+                  ({ page } = await getSession(log, { stop: throwIfStopped }));
+                  retried.set(i, used + 1);
+                  i -= 1;
+                  continue;
+                } catch (again) {
+                  if (again instanceof RunStopped) {
+                    broadcast({ storefront, type: 'event', event: 'item-done', index: i, ok: false, error: 'stopped' });
+                    break;
+                  }
+                  log(`The browser would not come back: ${again.message}`);
+                }
+              }
+
+              // One bad listing should not abandon the other 49.
+              failed.push({ index: i, error: err.message });
+              fail(`${label} failed: ${err.message}`);
+              broadcast({ storefront, type: 'event', event: 'item-done', index: i, ok: false, error: err.message });
+            }
+          }
+
+          const where = storefronts.length > 1 ? `${storefront}: ` : '';
+          const summary = `${done.length} listed${failed.length ? `, ${failed.length} failed` : ''}`;
+          broadcast({
+            storefront,
+            tag: parallel ? storefront : '',
+            type: failed.length ? 'error' : 'success',
+            text: sendToQc
+              ? `${where}Batch finished — ${summary}. Sent to QC: ${done.map((d) => d.text).join(', ') || 'none'}`
+              : `${where}Batch finished — ${summary}. Drafts left for review: ${
+                  done.map((d) => d.text).join(', ') || 'none'
+                }`,
+          });
+          allDone.push(...done.map((d) => d.text));
+          report.push({
+            storefront,
+            listed: done.length,
+            failed: failed.length,
+            items: done.map((d) => d.text),
+            errors: failed.map((f) => `listing ${f.index + 1}: ${f.error}`),
+          });
+        } catch (err) {
+          // A stop is the seller's decision: it ends the lane without a row calling
+          // it a failure.
+          if (err instanceof RunStopped) throw err;
+          fail(`${storefront} could not run: ${err.message}`);
+          report.push({
+            storefront,
+            listed: 0,
+            failed: 0,
+            items: [],
+            errors: [err.message],
+          });
         }
-
-        // One bad listing should not abandon the other 49.
-        failed.push({ index: i, error: err.message });
-        fail(`${label} failed: ${err.message}`);
-        broadcast({ type: 'event', event: 'item-done', index: i, ok: false, error: err.message });
       }
-    }
+    };
 
-      const where = storefronts.length > 1 ? `${storefront}: ` : '';
-      const summary = `${done.length} listed${failed.length ? `, ${failed.length} failed` : ''}`;
-      broadcast({
-        type: failed.length ? 'error' : 'success',
-        text: sendToQc
-          ? `${where}Batch finished — ${summary}. Sent to QC: ${done.map((d) => d.text).join(', ') || 'none'}`
-          : `${where}Batch finished — ${summary}. Drafts left for review: ${
-              done.map((d) => d.text).join(', ') || 'none'
-            }`,
-      });
-      allDone.push(...done.map((d) => d.text));
-      report.push({
-        storefront,
-        listed: done.length,
-        failed: failed.length,
-        items: done.map((d) => d.text),
-        errors: failed.map((f) => `listing ${f.index + 1}: ${f.error}`),
-      });
+    if (parallel) {
+      log(
+        `Listing on ${lanes
+          .map((l) => l.storefronts.join(' then '))
+          .join(' and ')} at the same time — one browser window each.`,
+      );
+    }
+    // allSettled, not all: a lane that throws must not take the other one's
+    // listings down with it. Flipkart asking for an OTP at midnight is exactly the
+    // sort of thing that ends one lane and should leave the other listing.
+    const ran = await Promise.allSettled(lanes.map(runLane));
+    for (const [i, outcome] of ran.entries()) {
+      if (outcome.status === 'rejected' && !(outcome.reason instanceof RunStopped)) {
+        fail(`${lanes[i].storefronts.join(' / ')} stopped: ${outcome.reason?.message || outcome.reason}`);
+      }
     }
   } catch (err) {
     fail(err.message);
@@ -868,7 +958,10 @@ async function run(req, res) {
       event: 'run-finished',
       pathName: path.name,
       done: allDone,
-      failed,
+      // Every lane's failures, not the last one's. This used to be the counter the
+      // storefront loop reused, which by the end held whichever storefront went
+      // last — the same bug the per-storefront report was added to fix.
+      failed: report.flatMap((r) => r.errors),
       report,
     });
   }

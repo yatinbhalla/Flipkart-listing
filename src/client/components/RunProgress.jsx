@@ -14,11 +14,17 @@ import React from 'react';
  * and fed by the same numbers the server keeps: a page that reloads mid-run is told
  * them on connect, so this comes back with the run still in it rather than empty.
  */
-export default function RunProgress({ running, pathName, progress }) {
+const LABEL = { flipkart: 'Flipkart', shopsy: 'Shopsy', meesho: 'Meesho', run: 'Listing' };
+
+export default function RunProgress({ running, pathName, progress, lanes = [] }) {
   if (!running) return null;
 
   const { total = 0, completed = 0, ok = 0, failed = 0 } = progress || {};
   const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+  // One bar is right for one storefront; two storefronts listing at once need their
+  // own, or the figure above is the only thing on screen and it says nothing about
+  // which of them is behind.
+  const perLane = lanes.length > 1 ? lanes : [];
 
   return (
     <div className="rounded-xl border border-fk-blue/30 bg-fk-blue/5 p-4">
@@ -27,7 +33,9 @@ export default function RunProgress({ running, pathName, progress }) {
         <span className="text-[11px] text-slate-500">
           {total > 0 ? (
             <>
-              {Math.min(completed + 1, total)} of {total}
+              {/* The one in hand counts while a single storefront is listing. With
+                  two there is one in hand on each, so the figure is what is done. */}
+              {perLane.length ? completed : Math.min(completed + 1, total)} of {total}
             </>
           ) : (
             'starting…'
@@ -49,6 +57,33 @@ export default function RunProgress({ running, pathName, progress }) {
           style={{ width: `${pct}%` }}
         />
       </div>
+
+      {perLane.map((lane) => {
+        const done = lane.total > 0 ? Math.min(100, Math.round((lane.completed / lane.total) * 100)) : 0;
+        return (
+          <div key={lane.storefront} className="mt-2">
+            <div className="flex items-baseline gap-2 text-[11px] text-slate-600">
+              <span className="font-medium">{LABEL[lane.storefront] || lane.storefront}</span>
+              <span className="text-slate-500">
+                {lane.total > 0 ? `${lane.completed} of ${lane.total}` : 'starting…'}
+              </span>
+              {lane.failed > 0 && <span className="ml-auto text-rose-600">{lane.failed} failed</span>}
+            </div>
+            <div className="mt-1 h-1 overflow-hidden rounded-full bg-slate-200">
+              <div
+                className="h-full rounded-full bg-fk-blue/70 transition-all duration-500"
+                style={{ width: `${done}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+
+      {perLane.length > 1 && (
+        <p className="mt-2 text-[10px] text-slate-400">
+          Both at once, in their own browser windows.
+        </p>
+      )}
 
       {/* A run outlives the tab it was started from, and that is the whole point of
           it running overnight. Said here so a page opened on a path that is not the

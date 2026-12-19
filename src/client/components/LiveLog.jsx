@@ -6,6 +6,15 @@ const TONE = {
   error: 'text-rose-600 font-medium',
 };
 
+/**
+ * Which storefront said it, when two are listing at once.
+ *
+ * Only set while a run has more than one lane going, so an ordinary run's log reads
+ * exactly as it did. Without it two batches share one column of "listing 7/30" and
+ * neither line means anything.
+ */
+const TAG = { flipkart: 'FK', shopsy: 'SH', meesho: 'MS' };
+
 export default function LiveLog({ lines, onClear }) {
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [lines]);
@@ -25,6 +34,11 @@ export default function LiveLog({ lines, onClear }) {
             <span className="mr-2 text-slate-300">
               {line.at.toLocaleTimeString([], { hour12: false })}
             </span>
+            {line.tag && (
+              <span className="mr-1.5 rounded bg-slate-100 px-1 text-[10px] font-semibold text-slate-500">
+                {TAG[line.tag] || line.tag}
+              </span>
+            )}
             {line.text}
           </div>
         ))}

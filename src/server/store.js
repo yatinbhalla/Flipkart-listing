@@ -364,6 +364,34 @@ export function skuFolder(config, variant) {
  * a whole listing attempt.
  */
 export async function allocateSku(pattern) {
+  return oneAtATime(() => allocate(pattern));
+}
+
+/**
+ * One allocation at a time, whoever is asking.
+ *
+ * allocate() reads the ledger, picks a number the ledger does not have, and writes
+ * the ledger back — with awaits in between. That was safe while one storefront
+ * listed at a time. Two lanes listing at once interleave those steps: both read the
+ * same ledger, both append their own number to the copy they read, and the second
+ * write loses the first's. The number that vanished is then free to be handed out
+ * again, and a duplicate SKU is refused by Flipkart with a whole listing wasted.
+ *
+ * The lanes share a process, so a promise chain is the whole lock. Rejections are
+ * swallowed from the chain itself (never from the caller) so one failed allocation
+ * does not poison every allocation after it.
+ */
+let turn = Promise.resolve();
+function oneAtATime(work) {
+  const mine = turn.then(work, work);
+  turn = mine.then(
+    () => {},
+    () => {},
+  );
+  return mine;
+}
+
+async function allocate(pattern) {
   const used = new Set(await readJson(SKU_FILE, []));
   if (!pattern.includes('{X}')) {
     if (used.has(pattern)) throw new Error(`SKU "${pattern}" has already been used.`);

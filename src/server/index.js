@@ -81,6 +81,32 @@ function remember(message) {
 let runLabel = '';
 let progress = { total: 0, completed: 0, ok: 0, failed: 0 };
 /**
+ * How far each storefront has got, when more than one is listing at once.
+ *
+ * Flipkart and Meesho are driven in separate browsers, so a run lists on both at
+ * the same time rather than one after the other. Their batches then interleave:
+ * one `batch-start` and one set of counters could only ever describe whichever
+ * storefront spoke last, and the bar jumped between the two.
+ *
+ * Keyed by storefront, so each has its own row. `progress` above stays as the sum
+ * of them — one run, one overall figure — which is what the panels that were
+ * written before any of this still read.
+ */
+const lanes = new Map();
+
+const rollUp = () => {
+  progress = { total: 0, completed: 0, ok: 0, failed: 0 };
+  for (const lane of lanes.values()) {
+    progress.total += lane.total;
+    progress.completed += lane.completed;
+    progress.ok += lane.ok;
+    progress.failed += lane.failed;
+  }
+};
+
+/** Which storefront an event belongs to. Older events carry none; they are the run. */
+const laneOf = (message) => message.storefront || 'run';
+/**
  * The last run's result, per storefront, kept after it ends.
  *
  * The progress a run reports is per storefront — each one broadcasts its own
@@ -124,6 +150,7 @@ function track(message) {
         batch = [];
         batchOpen = true;
       }
+      lanes.clear();
       progress = { total: 0, completed: 0, ok: 0, failed: 0 };
       break;
     // Broadcast by the queue when the browser falls idle: nothing more is coming, so
@@ -132,16 +159,35 @@ function track(message) {
       batchOpen = false;
       break;
     case 'batch-start':
-      progress = { total: message.total || 0, completed: 0, ok: 0, failed: 0 };
+      lanes.set(laneOf(message), {
+        storefront: laneOf(message),
+        total: message.total || 0,
+        completed: 0,
+        ok: 0,
+        failed: 0,
+      });
+      rollUp();
       break;
-    case 'item-done':
-      progress = {
-        ...progress,
-        completed: progress.completed + 1,
-        ok: progress.ok + (message.ok ? 1 : 0),
-        failed: progress.failed + (message.ok ? 0 : 1),
-      };
+    case 'item-done': {
+      const lane = lanes.get(laneOf(message));
+      // A storefront that reports an item without having announced its batch: count
+      // it anyway rather than drop it, and let the total catch up when it does.
+      if (!lane) {
+        lanes.set(laneOf(message), {
+          storefront: laneOf(message),
+          total: 0,
+          completed: 1,
+          ok: message.ok ? 1 : 0,
+          failed: message.ok ? 0 : 1,
+        });
+      } else {
+        lane.completed += 1;
+        lane.ok += message.ok ? 1 : 0;
+        lane.failed += message.ok ? 0 : 1;
+      }
+      rollUp();
       break;
+    }
     case 'run-finished':
       lastRun = {
         at: new Date().toISOString(),
@@ -161,6 +207,7 @@ function track(message) {
       message.batch = batch;
       runLabel = '';
       runProfile = '';
+      lanes.clear();
       progress = { total: 0, completed: 0, ok: 0, failed: 0 };
       break;
     default:
@@ -176,6 +223,8 @@ export const runStatus = () => ({
   // The chain in progress until it has something in it, then the one before it: a
   // page loaded during the first run of the night should still show last night's.
   batch: batch.length ? batch : lastBatch,
+  // One row per storefront that is listing, in the order they started.
+  lanes: [...lanes.values()],
 });
 
 /**
@@ -190,7 +239,11 @@ function keepLog(message) {
   if (!text) return;
   const now = new Date();
   const day = now.toISOString().slice(0, 10);
-  const line = `${now.toISOString().slice(11, 19)} ${message.type || ''} ${text}\n`;
+  // Which storefront said it, when two were listing at once — without this the
+  // morning's log has two batches' lines in one column, each saying "listing 7/30",
+  // and no way to tell which run a failure belongs to. Set only on a parallel run.
+  const whose = message.tag ? `[${message.tag}] ` : '';
+  const line = `${now.toISOString().slice(11, 19)} ${message.type || ''} ${whose}${text}\n`;
   fs.mkdir('data/runs', { recursive: true })
     .then(() => fs.appendFile(`data/runs/log-${day}.txt`, line, 'utf8'))
     .catch(() => {});

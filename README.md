@@ -34,6 +34,7 @@
 - [🤖 AI Copywriting](#-ai-copywriting)
 - [🧪 The Form Layer — Every Trap, Encoded](#-the-form-layer--every-trap-encoded)
 - [🌙 Overnight Runs — Sleep & Outages](#-overnight-runs--sleep--outages)
+- [🛣️ Two Storefronts at Once](#️-two-storefronts-at-once)
 - [🪝 Hooks & Utilities](#-hooks--utilities)
 - [🛤️ End-to-End Flow](#️-end-to-end-flow)
 - [⚠️ Known Limitations](#️-known-limitations)
@@ -379,6 +380,56 @@ does not fail: it waits, and takes the night with it.
 Both are stop-aware: a stop during an outage ends the run in seconds, not at the end of
 the two-hour budget. `node tools/check-outage.mjs` exercises all of it with no browser
 and no network.
+
+---
+
+## 🛣️ Two Storefronts at Once
+
+A run lists on every storefront that was picked. It used to do them strictly one
+after another: a hundred images on Flipkart and Meesho meant a hundred listings,
+then a hundred more — around two hours of waiting for the second one to start.
+
+The storefronts are now grouped by **which browser they need**, and the groups run
+at the same time:
+
+| Lane | Storefronts | Why |
+|---|---|---|
+| Seller Hub | Flipkart, then Shopsy | One account, one signed-in profile directory (`data/.browser-profile`). Shopsy is a partner switch *inside* that session, so the two cannot be open at once — a second Chromium on the same profile cannot even start, and the sign-in is OTP-gated |
+| Meesho | Meesho | A different account in its own profile (`data/.meesho-profile`, `-heena`, `-deepa`) with its own window — nothing to say to the other one |
+
+So Flipkart ∥ Meesho is two windows working at the same time, and a run takes the
+longer of the two rather than their sum. Flipkart → Shopsy still take turns inside
+their lane.
+
+**What had to change underneath.**
+
+- **The SKU ledger.** `allocateSku` reads `data/used_skus.json`, picks a number and
+  writes the file back, with awaits in between. Two lanes allocating at the same
+  moment interleave those steps: both read the same ledger, and the second write
+  loses the first's number — which is then free to be handed out twice, and
+  Flipkart refuses a duplicate SKU. Allocation is now serialised behind a promise
+  chain, so the lanes queue for it.
+- **The progress on the page.** One pair of counters could only ever describe
+  whichever storefront spoke last. Every event now carries its storefront, the
+  server keeps a row per lane (`runStatus().lanes`), and the overall figure is the
+  sum of them. The page shows a bar per storefront while two are going.
+- **The log.** Interleaved lines are unreadable without knowing who is talking, so
+  each line carries its storefront while a run has more than one lane: `FK` / `MS`
+  in the Activity panel, `[flipkart]` in `data/runs/log-<date>.txt`. A single-lane
+  run reads exactly as it did.
+- **Failure and Stop.** The lanes are awaited with `allSettled`: Flipkart wanting an
+  OTP at midnight ends its own lane and leaves Meesho listing. Each storefront also
+  reports its own row even when it could not start, so the morning's report never
+  silently omits one. Stop still ends both at their next step.
+
+`node tools/check-parallel.mjs` drives the real run route with the browser, the
+Meesho batch and the path store swapped for fixtures: it proves the two lanes
+overlap, that Flipkart and Shopsy do not, that a dead lane leaves the other one
+listing, and that sixty concurrent SKU allocations all reach the ledger.
+
+> Two Chromium windows means roughly twice the memory of one run. It is comfortable
+> on this machine; if it ever is not, picking one storefront at a time is still a
+> run that behaves exactly as before.
 
 ---
 

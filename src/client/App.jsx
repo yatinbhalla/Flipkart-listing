@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useWebSocket } from './hooks/useWebSocket.js';
 import LiveLog from './components/LiveLog.jsx';
 import SharedImages from './components/SharedImages.jsx';
@@ -49,7 +49,15 @@ export default function App() {
   // once the night is over, and for a queue of five paths the answer is five rows,
   // not the one that happened to go last.
   const [runs, setRuns] = useState([]);
-  const [progress, setProgress] = useState({ total: 0, completed: 0, ok: 0, failed: 0 });
+  /**
+   * How far each storefront has got, one row per storefront.
+   *
+   * A run lists on Flipkart and Meesho at the same time, in two browsers, so there
+   * is no single "listing 7 of 30" to show: the two batches interleave. Each keeps
+   * its own row, and the overall figure below is the sum of them — which is what
+   * the panels that were written before any of this still read.
+   */
+  const [lanes, setLanes] = useState([]);
 
   useEffect(() => { refresh(); }, []);
 
@@ -100,14 +108,8 @@ export default function App() {
     setRunningPath(state.running ? state.pathName || '' : '');
     if (state.batch?.length) setRuns(state.batch);
     else if (state.lastRun?.report?.length) setRuns([state.lastRun]);
-    if (state.total > 0) {
-      setProgress({
-        total: state.total,
-        completed: state.completed,
-        ok: state.ok,
-        failed: state.failed,
-      });
-    }
+    if (state.lanes?.length) setLanes(state.lanes);
+    else if (!state.running) setLanes([]);
   }, [events['run-state']]);
 
   // A queued run starts on the server's own initiative, so the page is told rather
@@ -117,6 +119,7 @@ export default function App() {
     if (!events['run-started']) return;
     setRunning(true);
     setRunningPath(events['run-started'].pathName || '');
+    setLanes([]);
     // The report of the stretch before this one is deliberately left up. It is
     // dated, the server keeps it for exactly as long, and a page opened during the
     // first run of a new chain would otherwise have nothing to show for last night.
@@ -130,20 +133,53 @@ export default function App() {
 
   useEffect(() => {
     const start = events['batch-start'];
-    if (start) setProgress({ total: start.total, completed: 0, ok: 0, failed: 0 });
+    if (!start) return;
+    const where = start.storefront || 'run';
+    const fresh = { storefront: where, total: start.total, completed: 0, ok: 0, failed: 0 };
+    // In place, not appended: the rows are bars on screen, and a row that jumped to
+    // the bottom on every tick would have the two storefronts swapping places all
+    // run long.
+    setLanes((rows) =>
+      rows.some((r) => r.storefront === where)
+        ? rows.map((r) => (r.storefront === where ? fresh : r))
+        : [...rows, fresh],
+    );
   }, [events['batch-start']]);
 
-  // Each item-done tick advances the bar; a failed listing does not stop the batch.
+  // Each item-done tick advances its own storefront's bar; a failed listing does not
+  // stop the batch, and neither storefront's trouble shows up in the other's row.
   useEffect(() => {
     const item = events['item-done'];
     if (!item) return;
-    setProgress((p) => ({
-      ...p,
-      completed: p.completed + 1,
-      ok: p.ok + (item.ok ? 1 : 0),
-      failed: p.failed + (item.ok ? 0 : 1),
-    }));
+    const where = item.storefront || 'run';
+    const tick = (row) => ({
+      ...row,
+      completed: row.completed + 1,
+      ok: row.ok + (item.ok ? 1 : 0),
+      failed: row.failed + (item.ok ? 0 : 1),
+    });
+    setLanes((rows) =>
+      rows.some((r) => r.storefront === where)
+        ? rows.map((r) => (r.storefront === where ? tick(r) : r))
+        : // A storefront whose batch-start this page missed still counts its work.
+          [...rows, tick({ storefront: where, total: 0, completed: 0, ok: 0, failed: 0 })],
+    );
   }, [events['item-done']]);
+
+  // One run, one overall figure: the lanes added up.
+  const progress = useMemo(
+    () =>
+      lanes.reduce(
+        (sum, lane) => ({
+          total: sum.total + lane.total,
+          completed: sum.completed + lane.completed,
+          ok: sum.ok + lane.ok,
+          failed: sum.failed + lane.failed,
+        }),
+        { total: 0, completed: 0, ok: 0, failed: 0 },
+      ),
+    [lanes],
+  );
 
   async function refresh(forProfile = profileId) {
     // Only this seller's catalogue. The server filters rather than the client, so a
@@ -173,14 +209,8 @@ export default function App() {
         setRunningPath(state.running ? state.pathName || '' : '');
         if (state.batch?.length) setRuns(state.batch);
         else if (state.lastRun?.report?.length) setRuns([state.lastRun]);
-        if (state.total > 0) {
-          setProgress({
-            total: state.total,
-            completed: state.completed,
-            ok: state.ok,
-            failed: state.failed,
-          });
-        }
+        if (state.lanes?.length) setLanes(state.lanes);
+        else if (!state.running) setLanes([]);
       })
       .catch(() => {});
     // Functional update, because refresh runs from a listener whose closure holds
@@ -387,7 +417,7 @@ export default function App() {
           </div>
 
           <aside className="space-y-4">
-            <RunProgress running={running} pathName={runningPath} progress={progress} />
+            <RunProgress running={running} pathName={runningPath} progress={progress} lanes={lanes} />
             <RunReport runs={runs} onDismiss={() => setRuns([])} />
             <QueuePanel
               jobs={queue}
