@@ -16,16 +16,26 @@ const PACE = Number(process.env.HUB_FIXTURE_PACE ?? 1);
 export const fault = { on: null };
 
 async function step(name, page, log, ms = 12) {
+  // A tab Chromium has killed answers nothing, whatever it is asked.
+  if (page.dead || page.closed) throw new Error('page.click: Target crashed');
   if (fault.on === `${page.storefront}:${name}`) throw new Error(`${name} failed on purpose`);
   await wait(ms * PACE);
   page.steps.push(name);
   log?.(`  ${name} (${page.storefront})`);
 }
 
+/** Listings this fixture has opened a form for, for FIXTURE_CRASH_AT. */
+let seen = 0;
+
 export const selectVertical = async (page, vertical, log, { partner } = {}) => {
   // The real one switches the partner inside the same signed-in Seller Hub, which
   // is exactly why Flipkart and Shopsy cannot be listed at the same time.
   if (partner) page.storefront = partner;
+  // FIXTURE_CRASH_AT=3 kills the tab as the third listing opens its form — the
+  // seller's "Aw, Snap", driven through the real server rather than described.
+  seen += 1;
+  const crashAt = Number(process.env.FIXTURE_CRASH_AT ?? 0);
+  if (crashAt && seen === crashAt) page.dead = true;
   return step('selectVertical', page, log, 20);
 };
 export const selectBrand = async (page, brand, log) => step('selectBrand', page, log);

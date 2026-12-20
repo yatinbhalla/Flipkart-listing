@@ -2,6 +2,7 @@ import { chromium } from 'playwright';
 import path from 'path';
 import fs from 'fs/promises';
 import { looksOffline, pageIsBlank, waitForNetwork } from '../host/outage.js';
+import { workingTab } from './tab.js';
 
 // WHY a persistent profile dir: cookies, localStorage and IndexedDB all come back
 // on the next launch, so you log into Seller Hub once by hand and every later run
@@ -230,15 +231,22 @@ async function looksSignedIn(page) {
  */
 export async function getSession(log = console.log, { stop } = {}) {
   if (_context) {
-    try {
-      const page = _context.pages()[0] || (await _context.newPage());
-      await page.evaluate(() => 1); // throws if the user closed the browser
+    // A tab that will not answer used to send this straight to a relaunch, which is
+    // the wrong cure for the commonest cause: a renderer that ran out of memory
+    // takes the tab with it and leaves the browser, the window and the signed-in
+    // profile standing. Relaunching then failed on the profile directory the live
+    // browser still had locked, and the run ended at two in the morning on an error
+    // telling the seller to close a window. A new tab in the same window is signed
+    // in already.
+    const page = await workingTab(_context, log);
+    if (page) {
       await page.bringToFront().catch(() => {});
       log('✓ Reusing the open browser session — login skipped.');
       return { context: _context, page };
-    } catch {
-      _context = null; // stale handle, fall through to a fresh launch
     }
+    // Really gone. Close it properly so the profile lock goes with it.
+    await _context.close().catch(() => {});
+    _context = null;
   }
 
   await fs.mkdir(PROFILE_DIR, { recursive: true });

@@ -21,13 +21,20 @@ import {
   resolveVariant,
 } from '../store.js';
 import { getSession } from '../../browser/session.js';
+import { restingTab, workingTab, pageCrashed } from '../../browser/tab.js';
 import * as L from '../../browser/listing.js';
-import { MAX_BATCH, variantNeedsImage, archivedBlocker, LANE_STAGGER_MS } from '../constants.js';
+import {
+  MAX_BATCH,
+  variantNeedsImage,
+  archivedBlocker,
+  LANE_STAGGER_MS,
+  CRASH_BREATHERS_MS,
+} from '../constants.js';
 import { describeListing, listingSkus, fitModelName } from '../format.js';
 import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.js';
 import { jitterPrice } from '../price.js';
 import { enqueue, listQueue, removeJob, clearQueue, drain, drainLane, laneOf, lanesOf } from '../queue.js';
-import { interruptionReason, waitForNetwork } from '../../host/outage.js';
+import { interruptionReason, pause, waitForNetwork } from '../../host/outage.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
 import { resolveProfile, profileBlocker, sellerBlocker } from '../profiles.js';
 import { runMeesho, runMeeshoBatch, meeshoBlocker, meeshoVariantFronts } from './meesho.js';
@@ -842,7 +849,7 @@ async function run(req, res) {
 
           const done = [];
           const failed = [];
-          let { page } = await getSession(log, { stop });
+          let { page, context } = await getSession(log, { stop });
           broadcast({
             storefront,
             type: 'event',
@@ -865,6 +872,14 @@ async function run(req, res) {
             try {
               // Between listings: the cheapest place to stop, since nothing is half-built.
               stop();
+
+              // And the cheapest place to replace a tired tab. Fifty listings is fifty
+              // rounds of a heavy single-page app building and tearing down the same
+              // form, and the memory does not all come back — which is how a batch ends
+              // up looking at "Aw, Snap! Out of Memory" at three in the morning. A tab
+              // close to its limit is swapped for a fresh one here, where nothing is
+              // half-built and it costs a few seconds.
+              page = await restingTab(page, context, log);
 
               // SKUs are allocated per listing, so each one in the batch is unique.
               const resolved = await buildListing(path, i, storefront);
@@ -996,18 +1011,42 @@ async function run(req, res) {
               // emptied underneath it — "Available: / / / /" with every option blank.
               // Nothing was wrong with the listing. Nobody was awake to re-run it.
               const why = interruptionReason(err, sleptSince(mark));
+              const crashed = pageCrashed(err);
               const used = retried.get(i) || 0;
+              // A crashed tab gets one more go than the rest. Nothing about the listing
+              // was wrong — Chromium simply ran out of memory holding the form — and the
+              // seller's own fix, a reload, works nearly every time.
+              const allowed = crashed ? 3 : 2;
 
-              if (why && used < 2) {
+              if (why && used < allowed) {
                 log(
-                  `⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — ` +
-                    `the part-built draft is left behind, delete it in the browser if it is not wanted.`,
+                  `⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of ${
+                    allowed + 1
+                  }) — the part-built draft is left behind, delete it in the browser if it is ` +
+                    `not wanted.`,
                 );
                 try {
+                  if (crashed) {
+                    // Straight back in is the one way to crash again: the memory the dead
+                    // tab was holding goes back to Windows on its own time, and the form
+                    // that filled it is about to be loaded once more. The seller found the
+                    // same thing by hand — a reload sometimes worked, a reload ten minutes
+                    // later always did.
+                    const breather = CRASH_BREATHERS_MS[used] ?? CRASH_BREATHERS_MS.at(-1);
+                    const howLong =
+                      breather < 60_000
+                        ? `${Math.round(breather / 1000)} seconds`
+                        : `${Math.round(breather / 60_000)} minutes`;
+                    log(
+                      `   Letting Chromium settle for ${howLong} first, so the memory the dead ` +
+                        'tab was using is back before the form is loaded again.',
+                    );
+                    await pause(breather, stop);
+                  }
                   await waitForNetwork({ log, stop });
                   // The browser may have died with the machine. getSession relaunches it
                   // when the handle is stale and signs back in when the session expired.
-                  ({ page } = await getSession(log, { stop }));
+                  ({ page, context } = await getSession(log, { stop }));
                   retried.set(i, used + 1);
                   i -= 1;
                   continue;

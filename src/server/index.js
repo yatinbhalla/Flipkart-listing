@@ -295,10 +295,18 @@ function keepLog(message) {
   // and no way to tell which run a failure belongs to. Set only on a parallel run.
   const whose = message.tag ? `[${message.tag}] ` : '';
   const line = `${now.toISOString().slice(11, 19)} ${message.type || ''} ${whose}${text}\n`;
-  fs.mkdir('data/runs', { recursive: true })
+  // One append at a time. These were fired off and left to land as they liked, and
+  // two lines written in the same tick could swap places — which read as nonsense
+  // in the morning: a run saying it was waiting before it said what had broken.
+  // Rare with one browser; with two listing at once it is just a matter of time.
+  writing = writing
+    .then(() => fs.mkdir('data/runs', { recursive: true }))
     .then(() => fs.appendFile(`data/runs/log-${day}.txt`, line, 'utf8'))
     .catch(() => {});
 }
+
+/** The tail of the queue of log writes; see keepLog. */
+let writing = Promise.resolve();
 
 wss.on('connection', (ws) => {
   // To this socket alone: the other tabs have been connected all along and do not

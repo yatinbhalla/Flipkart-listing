@@ -117,6 +117,7 @@ Flipkart-listing/
 │   │
 │   ├── 📁 browser/                   Playwright agents (run in Node)
 │   │   ├── session.js                Persistent profile · signs in from .env · outage-aware
+│   │   ├── tab.js                    A working tab after a crash · retires a tab before it runs out of memory
 │   │   ├── form.js                   Field primitives — label addressing, dropdowns, pill fields, tab-switch saves
 │   │   ├── variants.js               The per-variant matrix table on the Variant tab
 │   │   └── listing.js                The full flow, tab by tab
@@ -129,7 +130,7 @@ Flipkart-listing/
 │   │   └── normalize.js              Resolution guard — upscales anything below Flipkart's 1100px minimum
 │   │
 │   ├── 📁 host/                     Surviving the machine the run is on
-│   │   ├── outage.js                 Connection down vs page wrong · wait for the line · blank-page checks
+│   │   ├── outage.js                 Connection down vs page wrong vs tab crashed · wait for the line
 │   │   ├── sleep.js                  Notices that the machine was suspended mid-listing
 │   │   └── awake.js                  Asks Windows not to sleep while a run is going
 │   │
@@ -377,9 +378,37 @@ minutes. The listing form is loaded up to four times, the sign-in page three, an
 outbound API call now has a timeout, because a socket orphaned by a dropped adapter
 does not fail: it waits, and takes the night with it.
 
-Both are stop-aware: a stop during an outage ends the run in seconds, not at the end of
-the two-hour budget. `node tools/check-outage.mjs` exercises all of it with no browser
-and no network.
+**"Aw, Snap! — Error code: Out of Memory".** Chromium runs each tab in a process of
+its own and kills it when it runs out of memory, which it has done to this seller
+several times — always overnight, once on listing one of fifty at midnight, again on
+the second the next morning. A reload by hand fixed it every time, so the run does
+that for itself now.
+
+What used to happen was worse than the crash. A dead tab is not an offline tab, so
+every remaining listing was tried against a page that could not answer, and the one
+piece of recovery there was made it worse: it threw the whole browser away and tried
+to launch a new one on a profile directory the old browser still had locked, which
+fails with *"a Chromium window using the saved profile is already open"*.
+
+The important thing about a renderer crash is what survives it — the browser, the
+window, the profile, the signed-in session. Only the tab is gone.
+
+| | |
+|---|---|
+| **Seen for what it is** | `pageCrashed()` in `src/host/outage.js` reads Playwright's half-dozen ways of saying it, and `interruptionReason()` returns *the browser tab crashed* — which puts it on the same footing as a sleeping machine or a dropped line: not the listing's fault, build it again |
+| **Fixed by a new tab** | `src/browser/tab.js` opens one in the same window: no relaunch, no login, no profile lock. Seller Hub and Meesho both go through it |
+| **Given room to recover** | Half a minute before the first retry, then three, then ten (`CRASH_BREATHERS_MS`) — the seller found that a reload straight away sometimes crashed again and a reload ten minutes later always worked, which is the dead tab's memory making its way back |
+| **Four tries, not three** | Nothing about the listing was wrong, so a crash buys one more go than an ordinary failure |
+| **Not waited on** | A crashed tab used to be given four goes at loading the form over two minutes before anyone looked at why; it now throws straight through to the recovery |
+| **Headed off** | Between listings — where nothing is half-built — a tab over 70% of its JS heap, or twenty listings old, is swapped for a fresh one. The count matters as much as the reading: `performance.memory` sees JavaScript and not the five images a listing, their previews, the form or the variant matrix |
+
+All three are stop-aware: a stop during an outage, or during the pause after a crash,
+ends the run in seconds rather than at the end of the budget.
+
+`node tools/check-outage.mjs` exercises all of it with no network — including a real
+Chromium tab killed outright with `chrome://crash` and brought back. `node
+tools/check-parallel.mjs` drives the batch loop through a crash mid-listing and proves
+the other listings still go out.
 
 ---
 

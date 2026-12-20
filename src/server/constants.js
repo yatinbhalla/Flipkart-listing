@@ -86,6 +86,24 @@ export function archivedBlocker(path) {
  * process at all, and reaching for one threw before React had drawn anything — a
  * blank screen from a constant the page does not even use.
  */
+/**
+ * How long to leave Chromium alone after it has killed a tab, before asking it to
+ * load the same form again.
+ *
+ * Half a minute, then three, then ten. The seller's own experience is the source of
+ * the shape: a reload straight away sometimes worked and sometimes crashed again,
+ * and a reload ten minutes later always worked — which is the memory the dead tab
+ * was holding making its way back. A run has all night; it can wait.
+ *
+ * CRASH_WAIT_MS collapses all three to one value, for checks that cannot sit about
+ * for a quarter of an hour.
+ */
+const settle = Number(
+  (typeof process === 'undefined' ? undefined : process.env?.CRASH_WAIT_MS) ?? 0,
+);
+export const CRASH_BREATHERS_MS =
+  settle > 0 ? [settle, settle, settle] : [30_000, 3 * 60_000, 10 * 60_000];
+
 export const LANE_STAGGER_MS = Number(
   (typeof process === 'undefined' ? undefined : process.env?.LANE_STAGGER_MS) ?? 4000,
 );

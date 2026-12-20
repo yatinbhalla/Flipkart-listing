@@ -2,6 +2,7 @@ import { chromium } from 'playwright';
 import path from 'path';
 import fs from 'fs/promises';
 import { pageIsBlank, waitForNetwork } from '../../host/outage.js';
+import { workingTab } from '../tab.js';
 
 /**
  * The Meesho supplier panel, signed in and ready.
@@ -141,15 +142,18 @@ export async function getMeeshoSession(log = console.log, { account } = {}) {
   }
 
   if (_context) {
-    try {
-      const page = _context.pages()[0] || (await _context.newPage());
-      await page.evaluate(() => 1);
+    // Same as Seller Hub: a tab that stops answering is nearly always a renderer
+    // that died, not a browser that did. The window is still open and still signed
+    // in, and a new tab in it costs seconds — where a relaunch would fail on the
+    // profile directory this very browser is holding.
+    const page = await workingTab(_context, log);
+    if (page) {
       await page.bringToFront().catch(() => {});
       return { context: _context, page };
-    } catch {
-      _context = null;
-      _account = null;
     }
+    await _context.close().catch(() => {});
+    _context = null;
+    _account = null;
   }
 
   await fs.mkdir(want.dir, { recursive: true });

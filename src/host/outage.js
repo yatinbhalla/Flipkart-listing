@@ -68,6 +68,31 @@ export async function pageIsBlank(page) {
 }
 
 /**
+ * Did the tab die under us?
+ *
+ * Chromium runs each tab's page in its own process, and that process can be killed
+ * while the browser carries on: out of memory on a long batch, most often, which
+ * the seller sees as "Aw, Snap! — Error code: Out of Memory" and fixes by hand with
+ * a reload. Everything Playwright is asked to do with that tab afterwards comes
+ * back as one of these, and none of them says anything about the listing.
+ *
+ * "Target closed" is in here too, and it covers the tab being closed as well as
+ * crashing — including by the seller, shutting the window at two in the morning.
+ * The answer is the same either way: get a tab that works, or say plainly that the
+ * browser is gone.
+ */
+export function pageCrashed(err) {
+  const msg = String(err?.message || err || '');
+  return (
+    /\b(Target|Page|Session|Browser) (crashed|closed)\b/i.test(msg) ||
+    /Protocol error[\s\S]*?(Target closed|Session closed|Connection closed)/i.test(msg) ||
+    /(browser|page|context) has been closed/i.test(msg) ||
+    /Execution context was destroyed[\s\S]*crash/i.test(msg) ||
+    /ERR_OUT_OF_MEMORY|Out of Memory|SIGSEGV|STATUS_BREAKPOINT/i.test(msg)
+  );
+}
+
+/**
  * Did the page lose its data rather than disagree with us?
  *
  * The real line out of a run that was interrupted mid-form:
@@ -98,6 +123,10 @@ export function formLostItsData(err) {
 export function interruptionReason(err, sleptMs = 0) {
   if (sleptMs > 0) return `the machine was asleep for ${describeSleep(sleptMs)}`;
   if (looksOffline(err)) return 'the connection went down';
+  // Before the form check: a crashed tab answers nothing, so its errors can read
+  // like an empty form, and the two want different handling — one wants a fresh
+  // tab, the other only a fresh form.
+  if (pageCrashed(err)) return 'the browser tab crashed';
   if (formLostItsData(err)) return 'the form came back empty';
   return null;
 }
@@ -160,6 +189,15 @@ export async function waitForNetwork({
   log(`✗ Still no connection after ${Math.round(budgetMs / 60_000)} min — giving up on this step.`);
   return false;
 }
+
+/**
+ * Wait, and let a stop land while waiting.
+ *
+ * The same slicing the outage loop uses, for callers that want a plain pause: a
+ * crashed tab wants a breather before the next try, and the seller pressing Stop
+ * during it should be heard in seconds rather than minutes.
+ */
+export const pause = (ms, stop) => sleep(ms, stop);
 
 /** Sleep in slices, so a stop lands in seconds rather than at the end of the wait. */
 async function sleep(ms, stop) {

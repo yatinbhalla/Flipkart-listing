@@ -54,6 +54,10 @@ for (let i = 0; i < 4; i++) fronts.push(await write(`front-${i}.png`, 100 + i));
 // fixture batch is over in half a second, so the wait is cut right down — far
 // enough to still be measured below, short enough that the lanes still overlap.
 process.env.LANE_STAGGER_MS = '150';
+// Likewise the pause after a crashed tab: half a minute in a real run, so the
+// memory it was holding is back before the form is loaded again (CRASH_BREATHERS_MS),
+// and a tenth of a second here.
+process.env.CRASH_WAIT_MS = '100';
 
 // Absolute throughout: a relative specifier here would resolve against tools/,
 // and the loader matches on the resolved path.
@@ -216,6 +220,76 @@ console.log('\nWhen the Seller Hub browser will not open at all');
   );
   ok('Meesho listed all four regardless', row(events, 'meesho')?.listed === 4);
   ok('the run announced that it finished', Boolean(finished(events)));
+}
+
+console.log('\nWhen the listing tab runs out of memory');
+{
+  // The thing that keeps happening to the seller overnight: "Aw, Snap! — Error code:
+  // Out of Memory" on one listing of fifty, and every listing after it tried against
+  // a tab that cannot answer. A reload by hand fixed it each time; this is the run
+  // doing that for itself.
+  stub.reset();
+  await session.reset();
+  const started = runRequest({ body: body(['flipkart']) }, collector());
+  // Mid-batch, once a listing or two is safely behind it.
+  setTimeout(() => session.crashTab(), 120);
+  await started;
+  const events = [...stub.events];
+  const report = row(events, 'flipkart');
+
+  ok('the crash was noticed', events.some((e) => /tab crashed/.test(e.text || '')), 'nothing said');
+  ok(
+    'and it was not blamed on the listing',
+    !events.some((e) => /listing \d+\/\d+ failed/.test(e.text || '')),
+    (events.find((e) => /failed/.test(e.text || '')) || {}).text,
+  );
+  ok('the batch finished all four anyway', report?.listed === 4, JSON.stringify(report));
+  ok('with nothing recorded as failed', report?.failed === 0);
+  ok('the browser was never relaunched', session.opened.length === 1, `${session.opened.length} launches`);
+  ok('a fresh tab was opened in it', session.tabsOpened() > 1, `${session.tabsOpened()} tabs`);
+}
+
+console.log('\nWhen the tab is nearly out of memory but still alive');
+{
+  // The half that stops the crash happening at all: a tab close to its limit is
+  // swapped between listings, where nothing is half-built.
+  stub.reset();
+  await session.reset();
+  const started = runRequest({ body: body(['flipkart']) }, collector());
+  setTimeout(() => session.fillHeap(0.95), 120);
+  await started;
+  const events = [...stub.events];
+  ok(
+    'the run said it was replacing the tab',
+    events.some((e) => /starting a fresh one/.test(e.text || '')),
+    'nothing said',
+  );
+  ok('it opened one', session.tabsOpened() > 1, `${session.tabsOpened()} tabs`);
+  ok('nothing was interrupted', row(events, 'flipkart')?.listed === 4);
+  ok('and no crash was reported', !events.some((e) => /tab crashed/.test(e.text || '')));
+  await session.reset();
+}
+
+console.log('\nWhen a tab has been open a long time');
+{
+  // The half that performance.memory cannot see: five images a listing, their
+  // previews, a five-tab form and a variant matrix, held by a tab that has been
+  // open since midnight. Retired on a count rather than on a reading.
+  stub.reset();
+  await session.reset();
+  process.env.TAB_LIFE_LISTINGS = '2';
+  await runRequest({ body: body(['flipkart']) }, collector());
+  delete process.env.TAB_LIFE_LISTINGS;
+  const events = [...stub.events];
+  ok(
+    'the tab was retired mid-batch',
+    events.some((e) => /has built \d+ listings/.test(e.text || '')),
+    'nothing said',
+  );
+  ok('more than one tab was used', session.tabsOpened() > 1, `${session.tabsOpened()} tabs`);
+  ok('the browser stayed where it was', session.opened.length === 1);
+  ok('and all four listings went out', row(events, 'flipkart')?.listed === 4);
+  await session.reset();
 }
 
 console.log('\nOne storefront on its own');

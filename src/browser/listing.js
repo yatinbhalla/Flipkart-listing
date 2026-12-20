@@ -10,7 +10,7 @@ import * as F from './form.js';
 import * as V from './variants.js';
 import { fillTab } from './fill.js';
 import { adaptFieldMap } from '../server/partners.js';
-import { looksOffline, pageIsBlank, waitForNetwork } from '../host/outage.js';
+import { looksOffline, pageCrashed, pageIsBlank, waitForNetwork } from '../host/outage.js';
 
 const ADD_LISTING_URL = 'https://seller.flipkart.com/index.html#dashboard/addListings/single';
 
@@ -113,6 +113,12 @@ export async function selectVertical(page, verticalLabel, log, { partner = 'flip
     await page.goto(ADD_LISTING_URL, { waitUntil: 'domcontentloaded' }).catch((err) => {
       failure = err;
     });
+
+    // A tab Chromium has killed answers nothing, and trying it four times over two
+    // minutes only delays the one thing that helps. Thrown as it came, so the batch
+    // loop sees a crash rather than a form that would not render, and takes a fresh
+    // tab instead of blaming the listing.
+    if (failure && pageCrashed(failure)) throw failure;
 
     if (!failure) {
       await picker.waitFor({ state: 'visible', timeout: attempt === 1 ? 25000 : 45000 }).catch(() => {});

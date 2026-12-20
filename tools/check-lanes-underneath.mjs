@@ -172,7 +172,36 @@ process.chdir(root);
   event('queue-drained');
 }
 
-// ── 5. The machine is not let go of between paths ──────────────────────
+// ── 5. The night's log keeps the order things happened in ────────────────
+{
+  const index = await import(pathToFileURL(path.join(here, 'src/server/index.js')).href);
+  const { broadcast } = index;
+  const n = 60;
+  for (let i = 0; i < n; i++) broadcast({ type: 'info', text: `line ${i}` });
+  // Written one after another rather than all at once, so the last one landing is
+  // the whole file being on disk.
+  await new Promise((r) => setTimeout(r, 1500));
+  const day = new Date().toISOString().slice(0, 10);
+  let lines = [];
+  try {
+    const file = await fs.readFile(path.join(process.cwd(), 'data/runs', `log-${day}.txt`), 'utf8');
+    lines = file
+      .split('\n')
+      .map((l) => /line (\d+)$/.exec(l))
+      .filter(Boolean)
+      .map((m) => Number(m[1]));
+  } catch (err) {
+    lines = [];
+  }
+  ok('every line reached the log', lines.length === n, `${lines.length} of ${n}`);
+  ok(
+    'and in the order they were said',
+    lines.every((v, i) => v === i),
+    JSON.stringify(lines.slice(0, 12)),
+  );
+}
+
+// ── 6. The machine is not let go of between paths ──────────────────────
 {
   const index = await import(pathToFileURL(path.join(here, 'src/server/index.js')).href);
   const { setActiveRun, clearActiveRun, recentLines } = index;
@@ -195,7 +224,7 @@ process.chdir(root);
   clearActiveRun();
 }
 
-// ── 6. A stop belongs to the runs that were going when it was pressed ────────
+// ── 7. A stop belongs to the runs that were going when it was pressed ────────
 {
   const { requestStop, throwIfStopped } = await import(
     pathToFileURL(path.join(here, 'src/server/index.js')).href

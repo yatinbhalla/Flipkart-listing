@@ -14,9 +14,11 @@ import {
   looksOffline,
   formLostItsData,
   interruptionReason,
+  pageCrashed,
   pageIsBlank,
   waitForNetwork,
 } from '../src/host/outage.js';
+import { heapInUse, restingTab, tabAnswers, workingTab } from '../src/browser/tab.js';
 import { watchForSleep, sleepMark, sleptSince, describeSleep } from '../src/host/sleep.js';
 import { keepAwake, releaseAll } from '../src/host/awake.js';
 
@@ -159,6 +161,61 @@ check('and nor does a brand gate', interruptionReason(new Error('brand gate'), 0
       `data:text/html,<body>${'<p>Listings management and plenty of text here.</p>'.repeat(5)}</body>`,
     );
     check('a page with content on it does not', await pageIsBlank(page), false);
+  } finally {
+    await browser.close();
+  }
+}
+
+// ── a tab Chromium has killed ────────────────────────────────────
+// What the seller keeps finding in the morning: "Aw, Snap! — Error code: Out of
+// Memory" on listing one of fifty, the rest of the night spent against a tab that
+// could not answer. chrome://crash kills a renderer exactly as running out of
+// memory does, so this is the real thing rather than a story about it.
+{
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto('data:text/html,<body><p>The listing form, pretending.</p></body>');
+    check('a healthy tab answers', await tabAnswers(page), true);
+
+    const before = context.pages().length;
+    await page.goto('chrome://crash').catch(() => {}); // the renderer dies mid-navigation
+    check('a crashed tab does not answer', await tabAnswers(page), false);
+
+    // What the old code did with that: probe, fail, throw the browser away.
+    let whyItBroke = null;
+    await page.click('p').catch((err) => {
+      whyItBroke = err;
+    });
+    check('and what it throws reads as a crash', pageCrashed(whyItBroke), true);
+    check('which the batch loop hears as an interruption', interruptionReason(whyItBroke), 'the browser tab crashed');
+    check('not as the connection', looksOffline(whyItBroke), false);
+
+    // The fix: a new tab in the same browser. No relaunch, no login, no profile lock.
+    const revived = await workingTab(context);
+    check('a working tab comes back', Boolean(revived), true);
+    check('it answers', await tabAnswers(revived), true);
+    check('it is not the dead one', revived !== page, true);
+    check('the browser was never closed', browser.isConnected(), true);
+    check('and the dead tab was cleared away', context.pages().length <= before, true);
+
+    await revived.goto('data:text/html,<body><p>Fresh.</p></body>');
+    check('the new tab works like any other', await pageIsBlank(revived), true);
+
+    // The preventive half: a tab near its memory limit is replaced between listings.
+    const used = await heapInUse(revived);
+    check('the tab says how much memory it is using', typeof used === 'number' && used > 0 && used < 1, true);
+    const kept = await restingTab(revived, context, () => {}, { limit: 0.99 });
+    check('a tab with room in it is kept', kept === revived, true);
+    const swapped = await restingTab(kept, context, () => {}, { limit: 0 });
+    check('one that is nearly full is swapped', swapped !== kept, true);
+    check('and the swap answers', await tabAnswers(swapped), true);
+    check('with the full one closed behind it', kept.isClosed(), true);
+
+    // The browser really gone is the one case that still wants a relaunch.
+    await context.close();
+    check('a closed browser gives no tab at all', await workingTab(context), null);
   } finally {
     await browser.close();
   }
