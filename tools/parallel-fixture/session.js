@@ -54,6 +54,19 @@ const newTab = () => {
       }
     },
     bringToFront: async () => {},
+    // A real picture, so the trouble log's photographing half is exercised rather
+    // than skipped: the smallest valid PNG there is.
+    screenshot: async ({ path: file }) => {
+      if (tab.dead || tab.closed) throw new Error(CRASH_MESSAGE);
+      const { writeFile } = await import('node:fs/promises');
+      await writeFile(
+        file,
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+          'base64',
+        ),
+      );
+    },
   };
   tabs.push(tab);
   return tab;

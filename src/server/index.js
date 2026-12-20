@@ -13,6 +13,8 @@ import discoverRouter from './routes/discover.js';
 import meeshoRouter from './routes/meesho.js';
 import imagesRouter from './routes/images.js';
 import profilesRouter from './routes/profiles.js';
+import troubleRouter from './routes/trouble.js';
+import { onChange as onTrouble } from '../host/trouble.js';
 import { setAiRecovery } from '../browser/form.js';
 import { recoverClick } from '../ai/recover.js';
 import { listSkus, listPaths, savePath } from './store.js';
@@ -442,6 +444,11 @@ app.use('/api/discover', discoverRouter);
 app.use('/api/meesho', meeshoRouter);
 app.use('/api/images', imagesRouter);
 app.use('/api/profiles', profilesRouter);
+app.use('/api/trouble', troubleRouter);
+
+// The page re-reads the trouble log whenever something is written into it, so an
+// entry appears while the seller is watching rather than only after a refresh.
+onTrouble(() => broadcast({ type: 'event', event: 'trouble', at: Date.now() }));
 app.get('/api/skus', async (_req, res) => res.json(await listSkus()));
 app.get('/api/health', (_req, res) => {
   const key = process.env.GEMINI_API_KEY;

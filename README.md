@@ -35,6 +35,7 @@
 - [🧪 The Form Layer — Every Trap, Encoded](#-the-form-layer--every-trap-encoded)
 - [🌙 Overnight Runs — Sleep & Outages](#-overnight-runs--sleep--outages)
 - [🛣️ Two Storefronts at Once](#️-two-storefronts-at-once)
+- [🧾 The Trouble Log](#-the-trouble-log)
 - [🪝 Hooks & Utilities](#-hooks--utilities)
 - [🛤️ End-to-End Flow](#️-end-to-end-flow)
 - [⚠️ Known Limitations](#️-known-limitations)
@@ -131,6 +132,8 @@ Flipkart-listing/
 │   │
 │   ├── 📁 host/                     Surviving the machine the run is on
 │   │   ├── outage.js                 Connection down vs page wrong vs tab crashed · wait for the line
+│   │   ├── trouble.js                The night's trouble, with pictures · fixed by itself vs still to fix
+│   │   ├── stall.js                  Notices a run that has stopped getting anywhere
 │   │   ├── sleep.js                  Notices that the machine was suspended mid-listing
 │   │   └── awake.js                  Asks Windows not to sleep while a run is going
 │   │
@@ -286,6 +289,7 @@ Single-screen app — everything the daily workflow needs is on one view.
 | `SharedImages` | Uploads slots 2–5 once per path, with a ready/missing badge |
 | `LiveLog` | Colour-coded by message type, auto-scrolls, `clear` button |
 | `RunReport` | What the last stretch of listing did — every path of a queued batch, every storefront each was listed on, and the paths that never started, with the reason |
+| `TroublePanel` | Everything that went wrong, including what the app put right by itself — with the screen as it stood |
 | `ProfilePicker` / `ProfilePanel` | Whose shop is being listed, and whether that profile is ready to list at all |
 | `App` | Path selection, run lifecycle, tab-status panel fed by the `tabs` WS event |
 
@@ -405,10 +409,47 @@ window, the profile, the signed-in session. Only the tab is gone.
 All three are stop-aware: a stop during an outage, or during the pause after a crash,
 ends the run in seconds rather than at the end of the budget.
 
+**Nothing is happening.** A crash announces itself; a hang does not. The run is still
+"running", the bar still says 7 of 50, and the browser is sitting on a form nobody is
+filling in — which overnight is indistinguishable from work. Every line a lane says is
+progress, so `src/host/stall.js` watches for the absence of them: fifteen minutes of
+silence and the screen is photographed into the trouble log. It only watches. Nothing
+is cancelled on the strength of a timer, because a run that is merely slow deserves to
+finish and the app's own deliberate waits are long.
+
 `node tools/check-outage.mjs` exercises all of it with no network — including a real
 Chromium tab killed outright with `chrome://crash` and brought back. `node
 tools/check-parallel.mjs` drives the batch loop through a crash mid-listing and proves
 the other listings still go out.
+
+---
+
+## 🧾 The Trouble Log
+
+The run log already says everything that went wrong, which is the problem: a night is
+four thousand lines and the one that matters is somewhere in the middle. By morning the
+seller knows only that listings are missing. A crashed tab at 1am that the app recovered
+from leaves a ⚠ nobody will ever scroll back to — and the same crash happening every
+night for a week looks like nothing at all.
+
+So every interruption is written down a second time, in a panel beside the log.
+
+| | |
+|---|---|
+| **What it was** | A crashed tab, a sleeping machine, a dropped line, a listing Meesho refused, a storefront that could not start, a run that stopped getting anywhere |
+| **Where** | Which storefront, which listing of how many, which path, which seller |
+| **A picture** | The screen as it stood. "Length is required" means nothing six hours later; a photograph of the form means everything. A dead tab cannot be photographed, and the entry says so rather than pretending |
+| **The lines around it** | The last dozen log lines, kept with the entry, so it still reads six weeks on |
+| **How it turned out** | *fixed itself* — the run got past it, counted but not a job to do. *gave up* — that listing was lost, and this is the list to work from in the morning |
+
+Each entry can be ticked off ("Looked at it") or forgotten. It survives a restart: the
+journal is `data/trouble/journal.json` with the pictures beside it, gitignored like the
+run logs — these are screenshots of a signed-in Seller Hub. The last 200 entries are
+kept, and the newest 60 keep their pictures.
+
+The panel appears only when there is something in it, and updates as entries are
+written rather than on refresh. The pictures are served one id at a time
+(`/api/trouble/:id/shot`), never as a directory.
 
 ---
 

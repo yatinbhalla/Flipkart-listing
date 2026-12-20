@@ -38,6 +38,11 @@ const ok = (label, pass, detail = '') => {
 // opens anything, and refuses a batch whose photos repeat.
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'parallel-fixture-'));
 process.env.FIXTURE_IMAGES = dir;
+// And work in it. The run writes as it goes now — the trouble log keeps a journal
+// and screenshots under data/ — and a check has no business putting fixture
+// failures into the seller's own record of what went wrong last night.
+const here = process.cwd();
+process.chdir(dir);
 const write = async (name, byte) => {
   const file = path.join(dir, name);
   await fs.writeFile(file, Buffer.alloc(64, byte));
@@ -59,10 +64,11 @@ process.env.LANE_STAGGER_MS = '150';
 // and a tenth of a second here.
 process.env.CRASH_WAIT_MS = '100';
 
-// Absolute throughout: a relative specifier here would resolve against tools/,
-// and the loader matches on the resolved path.
-const mod = (rel) => pathToFileURL(path.resolve(rel)).href;
-register(mod('tools/parallel-fixture/loader.mjs'), pathToFileURL(`${process.cwd()}/`));
+// Absolute throughout, and against the project rather than the working directory:
+// a relative specifier here would resolve against tools/, the loader matches on the
+// resolved path, and the check works in a scratch directory of its own.
+const mod = (rel) => pathToFileURL(path.resolve(here, rel)).href;
+register(mod('tools/parallel-fixture/loader.mjs'), pathToFileURL(`${here}/`));
 const stub = await import(mod('tools/parallel-fixture/index.js'));
 const listing = await import(mod('tools/parallel-fixture/listing.js'));
 const session = await import(mod('tools/parallel-fixture/session.js'));
@@ -302,8 +308,113 @@ console.log('\nOne storefront on its own');
   ok('and it does not claim to be running two', !said);
 }
 
+console.log('\nWhat the morning finds in the trouble log');
+{
+  // Everything above has been breaking things on purpose for the last few seconds:
+  // a lane that failed every listing, a crashed tab, a browser that would not open.
+  // All of it should be written down, and the two kinds told apart — what the app
+  // got over, and what is still a job for the seller.
+  const trouble = await import(mod('src/host/trouble.js'));
+  const all = await trouble.entries();
+  ok('the night left entries behind', all.length > 0, `${all.length} entries`);
+  ok(
+    'newest first',
+    all.every((e, i) => i === 0 || e.at <= all[i - 1].at),
+    JSON.stringify(all.slice(0, 2).map((e) => e.at)),
+  );
+
+  const crashes = all.filter((e) => e.kind === 'crash');
+  ok('the crashed tab is in there', crashes.length > 0, `${crashes.length}`);
+  ok(
+    'and it is marked as something the app got over',
+    crashes.every((e) => e.outcome === 'fixed'),
+    JSON.stringify(crashes.map((e) => e.outcome)),
+  );
+  ok(
+    'with no picture, because a dead tab cannot be photographed',
+    crashes.every((e) => !e.shot && /died/.test(e.shotNote || '')),
+    JSON.stringify(crashes.map((e) => e.shotNote)),
+  );
+
+  const lost = all.filter((e) => e.outcome === 'given-up');
+  ok('the listings that were lost are in there', lost.length > 0, `${lost.length}`);
+  ok(
+    'each says which storefront and which listing',
+    lost.every((e) => e.storefront && (e.where || e.kind === 'browser')),
+    JSON.stringify(lost.map((e) => [e.storefront, e.where])),
+  );
+  ok(
+    'and a failure that could be photographed was',
+    lost.some((e) => e.shot),
+    JSON.stringify(lost.map((e) => [e.kind, e.shot, e.shotNote])),
+  );
+  ok(
+    'the picture is a real file',
+    await (async () => {
+      const shot = lost.find((e) => e.shot);
+      if (!shot) return false;
+      const file = await trouble.shotPath(shot.id);
+      return Boolean(file) && (await fs.stat(file)).size > 0;
+    })(),
+  );
+  ok(
+    'every entry carries the log lines around it',
+    all.every((e) => Array.isArray(e.lines)),
+  );
+  ok(
+    'a made-up id gets no picture',
+    (await trouble.shotPath('../../../etc/passwd')) === null,
+  );
+
+  // It survives the night it describes: the journal is a file, not a variable.
+  const again = await import(`${mod('src/host/trouble.js')}?second`);
+  const reread = await again.entries();
+  ok('and it is still there after a restart', reread.length === all.length, `${reread.length}`);
+
+  // Ticking one off, and forgetting one.
+  const first = all[0];
+  await trouble.setHandled(first.id, true);
+  ok('an entry can be ticked off', (await trouble.entries())[0].handled === true);
+  await trouble.forget(first.id);
+  ok('and forgotten', !(await trouble.entries()).some((e) => e.id === first.id));
+  const left = (await trouble.entries()).length;
+  await trouble.clear();
+  ok('the lot can be cleared', (await trouble.entries()).length === 0, `${left} before`);
+}
+
+console.log('\nWhen a run stops getting anywhere');
+{
+  // The hang: nothing crashes, nothing errors, the bar still says 7 of 50 and the
+  // browser is sitting on a form nobody is filling in. Only the clock notices.
+  const { watchProgress } = await import(mod('src/host/stall.js'));
+  const stalls = [];
+  const watch = watchProgress({ after: 300, onStall: (m) => stalls.push(m) });
+  await new Promise((r) => setTimeout(r, 200));
+  watch.beat();
+  await new Promise((r) => setTimeout(r, 200));
+  ok('a run that is working is left alone', stalls.length === 0, `${stalls.length} stalls`);
+
+  await new Promise((r) => setTimeout(r, 700));
+  ok('silence is noticed', stalls.length === 1, `${stalls.length} stalls`);
+  await new Promise((r) => setTimeout(r, 700));
+  ok('but only once per hang', stalls.length === 1, `${stalls.length} stalls`);
+
+  watch.beat();
+  await new Promise((r) => setTimeout(r, 700));
+  ok('a fresh hang is noticed afresh', stalls.length === 2, `${stalls.length} stalls`);
+
+  watch.stop();
+  await new Promise((r) => setTimeout(r, 700));
+  ok('and nothing is watched after the lane ends', stalls.length === 2, `${stalls.length} stalls`);
+}
+
+// Back to the project before anything that reads it: the child harness, the page's
+// own import check, and the tidy-up of the scratch directory itself — which Windows
+// will not remove while it is the working directory.
+process.chdir(here);
+
 console.log('\nThe parts that sit underneath (separate process)');
-const child = spawnSync(process.execPath, [path.resolve('tools/check-lanes-underneath.mjs')], {
+const child = spawnSync(process.execPath, [path.resolve(here, 'tools/check-lanes-underneath.mjs')], {
   encoding: 'utf8',
   env: { ...process.env, PARALLEL_SCRATCH: dir },
 });

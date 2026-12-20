@@ -36,6 +36,16 @@ export const selectVertical = async (page, vertical, log, { partner } = {}) => {
   seen += 1;
   const crashAt = Number(process.env.FIXTURE_CRASH_AT ?? 0);
   if (crashAt && seen === crashAt) page.dead = true;
+  // FIXTURE_FAIL_AT=3: a listing that is simply wrong, which earns no retry and a
+  // photograph. FIXTURE_HANG_AT=3: a listing that never finishes, for the stall
+  // watchdog. Both for driving the real server, where a harness cannot reach in.
+  if (Number(process.env.FIXTURE_FAIL_AT ?? 0) === seen) {
+    throw new Error('Not ready for QC — Color is required on Primary');
+  }
+  if (Number(process.env.FIXTURE_HANG_AT ?? 0) === seen) {
+    log?.('  (hanging on purpose)');
+    await new Promise(() => {});
+  }
   return step('selectVertical', page, log, 20);
 };
 export const selectBrand = async (page, brand, log) => step('selectBrand', page, log);

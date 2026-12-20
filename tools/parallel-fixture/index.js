@@ -35,6 +35,8 @@ export function throwIfStopped(since = 0) {
   if (stoppedAt > since) throw new RunStopped();
 }
 export const runStatus = () => ({ running: active.size > 0 });
+/** The tail of the log, which the trouble log copies into each entry. */
+export const recentLines = () => events.filter((e) => e.text).slice(-400);
 /** Harnesses reset between scenarios; the real server never does. */
 export const reset = () => {
   active.clear();

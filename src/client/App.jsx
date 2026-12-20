@@ -11,6 +11,7 @@ import ArchivedPaths from './components/ArchivedPaths.jsx';
 import QueuePanel from './components/QueuePanel.jsx';
 import RunReport from './components/RunReport.jsx';
 import RunProgress from './components/RunProgress.jsx';
+import TroublePanel from './components/TroublePanel.jsx';
 import ProfilePicker from './components/ProfilePicker.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
 
@@ -482,6 +483,9 @@ export default function App() {
                 setPaths((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
               }
             />
+            {/* Under the log, because it is the log's slow half: the same night, read
+                in the morning instead of as it happens. */}
+            <TroublePanel nudge={events.trouble?.at || 0} />
             <LiveLog lines={lines} onClear={clear} />
             {/* Only while a run is going. These counts belong to the run that filled
                 them, and Meesho runs never send them — so left up afterwards the

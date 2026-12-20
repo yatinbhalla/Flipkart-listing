@@ -15,6 +15,10 @@ data/used_skus.json
 # ephemeral per-run Front View uploads
 data/runs/
 
+# Screenshots and notes from the trouble log: pictures of a signed-in Seller Hub,
+# with the seller's SKUs and prices on them. Same reasoning as data/runs.
+data/trouble/
+
 # ─── Build output ──────────────────────────────────────────────────────────────
 node_modules/
 dist/

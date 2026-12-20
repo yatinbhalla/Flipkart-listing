@@ -12,6 +12,7 @@ import {
   activeCount,
   RunStopped,
   requestStop,
+  recentLines,
 } from '../index.js';
 import {
   getPath,
@@ -35,6 +36,8 @@ import { PARTNERS, verticalFor, shopsyBlocker, adaptFields } from '../partners.j
 import { jitterPrice } from '../price.js';
 import { enqueue, listQueue, removeJob, clearQueue, drain, drainLane, laneOf, lanesOf } from '../queue.js';
 import { interruptionReason, pause, waitForNetwork } from '../../host/outage.js';
+import { note, settle } from '../../host/trouble.js';
+import { watchProgress } from '../../host/stall.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
 import { resolveProfile, profileBlocker, sellerBlocker } from '../profiles.js';
 import { runMeesho, runMeeshoBatch, meeshoBlocker, meeshoVariantFronts } from './meesho.js';
@@ -818,7 +821,44 @@ async function run(req, res) {
 
     const listLane = async (lane) => {
       for (const storefront of lane.storefronts) {
-        const { log, fail } = voice(storefront);
+        const { log: say, fail } = voice(storefront);
+
+        /**
+         * What the run is looking at, for anything that wants to photograph it.
+         *
+         * Updated as the batch moves; read by the stall watchdog, which fires from
+         * a timer rather than from inside the listing it is describing.
+         */
+        const nowOn = { where: '', page: null };
+
+        // Every line this lane says is a sign of life. Silence for a quarter of an
+        // hour is not slowness, it is a hang — and a hang at 2am used to leave
+        // nothing behind but a log whose last line was six hours old.
+        const watch = watchProgress({
+          onStall: async (quietMs) => {
+            const mins = Math.round(quietMs / 60_000);
+            const howLong = mins >= 1 ? `${mins} minutes` : `${Math.round(quietMs / 1000)} seconds`;
+            fail(
+              `⚠ Nothing has happened on ${storefront} for ${howLong}. A picture of the ` +
+                'screen is in the trouble log; the run has not been interrupted.',
+            );
+            await note({
+              kind: 'stall',
+              what: `nothing happened for ${howLong}`,
+              storefront,
+              profile: profile.name || '',
+              pathName: path.name,
+              where: nowOn.where,
+              page: nowOn.page,
+              lines: recentLines().slice(-12).map((l) => l.text || ''),
+            });
+          },
+        });
+        const log = (text) => {
+          watch.beat();
+          say(text);
+        };
+
         if (storefronts.length > 1) log(`━━ ${storefront.toUpperCase()} ━━`);
 
         /**
@@ -835,6 +875,10 @@ async function run(req, res) {
             const { listed, errors } = await runMeeshoBatch({
               path, pathId, fronts, variantFronts: meeshoFronts, submit: sendToQc, log, profile,
               stop, runId,
+              // So a Meesho stall is photographed too, not just noted.
+              onPage: (p) => {
+                nowOn.page = p;
+              },
             });
             allDone.push(...listed);
             report.push({
@@ -861,10 +905,13 @@ async function run(req, res) {
 
           // How many second chances each listing has had. Only the environment earns one.
           const retried = new Map();
+          // And which trouble-log entry is waiting to hear how each one turned out.
+          const troubled = new Map();
 
           for (let i = 0; i < fronts.length; i++) {
             const front = fronts[i];
             const label = `listing ${i + 1}/${fronts.length}`;
+            nowOn.where = label;
             // Taken before the work, read in the catch: it is the only way to tell a
             // listing that failed from one that was interrupted by a sleeping machine.
             const mark = sleepMark();
@@ -880,6 +927,7 @@ async function run(req, res) {
               // close to its limit is swapped for a fresh one here, where nothing is
               // half-built and it costs a few seconds.
               page = await restingTab(page, context, log);
+              nowOn.page = page;
 
               // SKUs are allocated per listing, so each one in the batch is unique.
               const resolved = await buildListing(path, i, storefront);
@@ -970,6 +1018,12 @@ async function run(req, res) {
                 url: draftUrl,
               });
               log(`${label} done: ${describeListing(resolved)}`);
+              // It broke and then it worked. The entry stays — the seller wants to know
+              // how often — but it stops being something to fix.
+              if (troubled.has(i)) {
+                await settle(troubled.get(i), 'fixed', { tries: (retried.get(i) || 0) + 1 });
+                troubled.delete(i);
+              }
               broadcast({
                 storefront,
                 type: 'event',
@@ -1018,6 +1072,31 @@ async function run(req, res) {
               // seller's own fix, a reload, works nearly every time.
               const allowed = crashed ? 3 : 2;
 
+              // Written down before the retry, settled after it. An interruption the
+              // app gets over leaves no trace otherwise — one ⚠ three thousand lines
+              // into a log nobody reads at 7am — and "this keeps happening" should be
+              // a count the seller can see, not a feeling.
+              const written = await note({
+                kind: crashed ? 'crash' : why ? 'house' : 'listing',
+                what: why || 'the listing itself failed',
+                detail: err.message,
+                storefront,
+                profile: profile.name || '',
+                pathName: path.name,
+                where: label,
+                tries: used + 1,
+                outcome: 'open',
+                // Offered even when the tab has died. Usually that comes back with no
+                // picture and the reason why, which is worth recording in itself — and
+                // when Chromium's own "Aw, Snap" page is still standing, that is exactly
+                // the photograph the seller took by hand. Otherwise the picture is the
+                // answer: a QC complaint, a dropdown that came back empty, a sign-in page
+                // where the form should be.
+                page,
+                lines: recentLines().slice(-12).map((l) => l.text || ''),
+              });
+              troubled.set(i, written);
+
               if (why && used < allowed) {
                 log(
                   `⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of ${
@@ -1056,12 +1135,14 @@ async function run(req, res) {
                     break;
                   }
                   log(`The browser would not come back: ${again.message}`);
+                  await settle(written, 'given-up', { detail: `and again: ${again.message}` });
                 }
               }
 
               // One bad listing should not abandon the other 49.
+              await settle(written, 'given-up', { tries: used + 1 });
               failed.push({ index: i, error: err.message });
-              fail(`${label} failed: ${err.message}`);
+              fail(`${label} failed: ${err.message} — in the trouble log.`);
               broadcast({ storefront, type: 'event', event: 'item-done', index: i, ok: false, error: err.message });
             }
           }
@@ -1090,7 +1171,22 @@ async function run(req, res) {
           // A stop is the seller's decision: it ends the lane without a row calling
           // it a failure.
           if (err instanceof RunStopped) throw err;
-          fail(`${storefront} could not run: ${err.message}`);
+          fail(`${storefront} could not run: ${err.message} — in the trouble log.`);
+          // The whole storefront, not one listing: an OTP wall, a browser that will
+          // not launch, a sign-in that has expired. These are the entries that are
+          // nearly always still worth the seller's attention in the morning.
+          await note({
+            kind: 'browser',
+            what: `${storefront} could not run at all`,
+            detail: err.message,
+            storefront,
+            profile: profile.name || '',
+            pathName: path.name,
+            where: nowOn.where || 'before the first listing',
+            outcome: 'given-up',
+            page: nowOn.page,
+            lines: recentLines().slice(-12).map((l) => l.text || ''),
+          });
           report.push({
             storefront,
             listed: 0,
@@ -1098,6 +1194,9 @@ async function run(req, res) {
             items: [],
             errors: [err.message],
           });
+        } finally {
+          // The timer goes when the lane does, stall or no stall.
+          watch.stop();
         }
       }
     };

@@ -45,8 +45,13 @@ for (const [i, name] of ['img2.png', 'img3.png', 'img4.png', 'img5.png'].entries
 const fronts = [];
 for (let i = 0; i < 3; i++) fronts.push(await write(`front-${i}.png`, 100 + i));
 
-const mod = (rel) => pathToFileURL(path.resolve(rel)).href;
-register(mod('tools/parallel-fixture/loader.mjs'), pathToFileURL(`${process.cwd()}/`));
+// Against the project, not the working directory: the check works in a scratch
+// directory so that nothing it breaks on purpose lands in the seller's own trouble
+// log, and the fixtures still have to be found.
+const here = process.cwd();
+const mod = (rel) => pathToFileURL(path.resolve(here, rel)).href;
+register(mod('tools/parallel-fixture/loader.mjs'), pathToFileURL(`${here}/`));
+process.chdir(dir);
 const stub = await import(mod('tools/parallel-fixture/index.js'));
 const meesho = await import(mod('tools/parallel-fixture/meesho.js'));
 const queue = await import(mod('src/server/queue.js'));
@@ -254,6 +259,8 @@ console.log('\nStop, while the other browser is starting its next path');
   ok('and the queue did not keep the stopped job', queue.listQueue().length === 0);
 }
 
+// Out of it before removing it: Windows will not delete the working directory.
+process.chdir(here);
 await fs.rm(dir, { recursive: true, force: true });
 console.log(`\n${bad ? `${bad} of ${checks} checks failed.` : `All ${checks} checks passed.`}\n`);
 process.exit(bad ? 1 : 0);

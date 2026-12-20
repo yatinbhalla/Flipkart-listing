@@ -8,6 +8,7 @@ import {
   clearActiveRun,
   throwIfStopped,
   RunStopped,
+  recentLines,
 } from '../index.js';
 import {
   getPath,
@@ -18,10 +19,12 @@ import {
 } from '../store.js';
 import { getMeeshoSession } from '../../browser/meesho/session.js';
 import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
-import { MAX_BATCH, archivedBlocker } from '../constants.js';
+import { MAX_BATCH, archivedBlocker, CRASH_BREATHERS_MS } from '../constants.js';
 import { jitterPrice } from '../price.js';
 import { drainLane } from '../queue.js';
-import { interruptionReason, waitForNetwork } from '../../host/outage.js';
+import { interruptionReason, pause, waitForNetwork } from '../../host/outage.js';
+import { restingTab, pageCrashed } from '../../browser/tab.js';
+import { note, settle } from '../../host/trouble.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
 import {
   resolveProfile,
@@ -162,6 +165,9 @@ export async function runMeeshoBatch({
   stop = throwIfStopped,
   // Which run owns this storefront's bar on the page; see runId in run.js.
   runId = '',
+  // Told which tab is in use, so the stall watchdog in run.js can photograph the
+  // supplier panel too rather than only the Seller Hub.
+  onPage = null,
 }) {
   const done = [];
   // Kept so the run's finishing report can say what went wrong here, the same way
@@ -172,7 +178,7 @@ export async function runMeeshoBatch({
   for (const v of path.variants) {
     extras[v.key] = await reusedImages(pathId, v === path.variants[0] ? null : v.key);
   }
-  let { page } = await getMeeshoSession(log, { account: meeshoAccount(profile) });
+  let { page, context } = await getMeeshoSession(log, { account: meeshoAccount(profile) });
   broadcast({
     storefront: 'meesho',
     type: 'event',
@@ -186,6 +192,8 @@ export async function runMeeshoBatch({
   // batch: a catalogue that broke because the machine slept has to be built again,
   // while one Meesho refused has to be left alone.
   const retried = new Map();
+  // Which trouble-log entry is waiting to hear how each one turned out.
+  const troubled = new Map();
 
   {
     for (let i = 0; i < fronts.length; i++) {
@@ -194,6 +202,11 @@ export async function runMeeshoBatch({
       const mark = sleepMark();
       try {
         stop();
+        // Between catalogues, where nothing is half-built: the same tab hygiene the
+        // Seller Hub batch does. The supplier panel is no lighter than the Hub, and
+        // this browser has the same habit of being open since midnight.
+        page = await restingTab(page, context, log);
+        onPage?.(page);
         // A product per variant, each with its own SKU, price and front. Listing i
         // takes the i-th front of every variant, exactly as the Flipkart run does.
         const products = [];
@@ -247,9 +260,29 @@ export async function runMeeshoBatch({
         if (result.ok) {
           log(`${label} ${result.submitted ? 'submitted' : 'filled (not submitted)'}: ${sku}`);
           done.push(sku);
+          // It broke and then it worked: counted, but no longer something to fix.
+          if (troubled.has(i)) {
+            await settle(troubled.get(i), 'fixed', { tries: (retried.get(i) || 0) + 1 });
+            troubled.delete(i);
+          }
         } else {
           errors.push(result.problems.join('; '));
           broadcast({ type: 'error', text: `${label} refused: ${result.problems.join('; ')}` });
+          // Photographed where it stands. What Meesho objected to is on the screen,
+          // and the objection on its own ("Length is required") has sent the seller
+          // back to the browser to find out which field and which product.
+          await note({
+            kind: 'refused',
+            what: 'Meesho refused the catalogue',
+            detail: result.problems.join('; '),
+            storefront: 'meesho',
+            profile: profile?.name || '',
+            pathName: path.name,
+            where: label,
+            outcome: 'given-up',
+            page,
+            lines: recentLines().slice(-12).map((l) => l.text || ''),
+          });
         }
         broadcast({ storefront: 'meesho', type: 'event', event: 'item-done', runId, index: i, ok: result.ok, sku });
       } catch (err) {
@@ -265,12 +298,37 @@ export async function runMeeshoBatch({
         }
         // Was it this catalogue, or the machine it was running on?
         const why = interruptionReason(err, sleptSince(mark));
+        const crashed = pageCrashed(err);
         const used = retried.get(i) || 0;
-        if (why && used < 2) {
-          log(`⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of 3) — the part-built catalogue is left behind.`);
+        const allowed = crashed ? 3 : 2;
+
+        const written = await note({
+          kind: crashed ? 'crash' : why ? 'house' : 'listing',
+          what: why || 'the catalogue itself failed',
+          detail: err.message,
+          storefront: 'meesho',
+          profile: profile?.name || '',
+          pathName: path.name,
+          where: label,
+          tries: used + 1,
+          outcome: 'open',
+          page,
+          lines: recentLines().slice(-12).map((l) => l.text || ''),
+        });
+        troubled.set(i, written);
+
+        if (why && used < allowed) {
+          log(`⚠ ${label} broke because ${why}. Building it again (try ${used + 2} of ${allowed + 1}) — the part-built catalogue is left behind.`);
           try {
+            if (crashed) {
+              // The dead tab's memory comes back on its own time; see the Seller Hub
+              // batch and CRASH_BREATHERS_MS.
+              const breather = CRASH_BREATHERS_MS[used] ?? CRASH_BREATHERS_MS.at(-1);
+              log(`   Letting Chromium settle first, so the memory the dead tab was using is back before the panel is loaded again.`);
+              await pause(breather, stop);
+            }
             await waitForNetwork({ log, stop });
-            ({ page } = await getMeeshoSession(log, { account: meeshoAccount(profile) }));
+            ({ page, context } = await getMeeshoSession(log, { account: meeshoAccount(profile) }));
             retried.set(i, used + 1);
             i -= 1;
             continue;
@@ -280,8 +338,10 @@ export async function runMeeshoBatch({
               break;
             }
             log(`The supplier panel would not come back: ${again.message}`);
+            await settle(written, 'given-up', { detail: `and again: ${again.message}` });
           }
         }
+        await settle(written, 'given-up', { tries: used + 1 });
 
         // One bad listing does not end the batch — the rest of the images are still
         // worth listing, and the SKU it burned is already recorded either way.
