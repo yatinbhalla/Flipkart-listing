@@ -183,6 +183,14 @@ function track(message) {
       });
       rollUp();
       break;
+    // Holding for something only a person can do — a sign-in that ends in an OTP.
+    // The bar keeps its figures and says what it is waiting for, because a run that
+    // is holding looks exactly like a run that is working.
+    case 'waiting': {
+      const lane = lanes.get(laneOf(message));
+      if (lane) lane.waiting = message.what || '';
+      break;
+    }
     case 'item-done': {
       const lane = lanes.get(laneOf(message));
       // A storefront that reports an item without having announced its batch: count

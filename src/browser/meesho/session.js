@@ -33,7 +33,13 @@ const DEFAULT_ACCOUNT = {
 // whether or not you are signed in — which is precisely the kind of page that
 // makes a naive check report success.
 const LOGIN_URL = 'https://supplier.meesho.com/panel/v3/new/root/login';
-const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * How long to wait for a human to sign in — twelve hours, the same as the Seller
+ * Hub's. Meesho's sign-in ends in an OTP too, and a session that expires at 1am is
+ * something to wait out rather than something to fail.
+ */
+export const SIGNIN_WAIT_MS = Number(process.env.SIGNIN_WAIT_MS ?? 12 * 60 * 60 * 1000);
+const REMIND_EVERY_MS = 15 * 60 * 1000;
 
 let _context = null;
 // Which account the open browser belongs to. Switching sellers closes it rather
@@ -210,21 +216,46 @@ export async function getMeeshoSession(log = console.log, { account } = {}) {
     return { context: _context, page };
   }
 
-  log(
-    `Waiting up to ${LOGIN_TIMEOUT_MS / 60000} minutes for you to sign in to ` +
-      `${want.label}'s panel…`,
-  );
-  const start = Date.now();
-  while (Date.now() - start < LOGIN_TIMEOUT_MS) {
-    // No re-navigation while polling: reloading the page mid-login throws away a
-    // half-completed OTP step, which is exactly when the seller needs it left alone.
-    if (await isLoggedIn(page)) {
-      log(`✓ Signed in to ${want.label}'s Meesho panel.`);
-      return { context: _context, page };
-    }
-    await page.waitForTimeout(2000);
+  if (await waitForMeeshoSignIn(page, log, { label: want.label })) {
+    return { context: _context, page };
   }
   throw new Error(`Meesho login timed out for ${want.label}.`);
+}
+
+/**
+ * Hold until somebody signs in to the supplier panel.
+ *
+ * No re-navigation while polling: reloading the page mid-login throws away a
+ * half-completed OTP step, which is exactly when the seller needs it left alone.
+ */
+export async function waitForMeeshoSignIn(
+  page,
+  log = () => {},
+  { stop, budgetMs = SIGNIN_WAIT_MS, label = 'the' } = {},
+) {
+  const hours = Math.round(budgetMs / 3_600_000);
+  log(
+    `⚠ NOT SIGNED IN — log in to ${label}'s Meesho panel in the Chromium window. The run ` +
+      `is holding here and carries on by itself the moment you are in, for up to ` +
+      `${hours >= 1 ? `${hours} h` : `${Math.round(budgetMs / 60_000)} min`}. Nothing is ` +
+      'skipped while it waits.',
+  );
+  const start = Date.now();
+  let reminded = Date.now();
+  while (Date.now() - start < budgetMs) {
+    stop?.();
+    if (await isLoggedIn(page)) {
+      const mins = Math.round((Date.now() - start) / 60_000);
+      log(`✓ Signed in to ${label}'s Meesho panel${mins ? ` after ${mins} min` : ''}.`);
+      return true;
+    }
+    await page.waitForTimeout(2000);
+    if (Date.now() - reminded >= REMIND_EVERY_MS) {
+      reminded = Date.now();
+      log(`   still waiting for the sign-in (${Math.round((Date.now() - start) / 60_000)} min)…`);
+    }
+  }
+  return false;
 }
 
 export async function closeMeeshoSession() {

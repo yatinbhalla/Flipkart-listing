@@ -17,13 +17,13 @@ import {
   variantSharedImagePaths,
   resolveVariant,
 } from '../store.js';
-import { getMeeshoSession } from '../../browser/meesho/session.js';
+import { getMeeshoSession, isLoggedIn, waitForMeeshoSignIn } from '../../browser/meesho/session.js';
 import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
 import { MAX_BATCH, archivedBlocker, CRASH_BREATHERS_MS } from '../constants.js';
 import { jitterPrice } from '../price.js';
 import { drainLane } from '../queue.js';
 import { interruptionReason, pause, waitForNetwork } from '../../host/outage.js';
-import { restingTab, pageCrashed } from '../../browser/tab.js';
+import { restingTab, tabAnswers, pageCrashed } from '../../browser/tab.js';
 import { note, settle } from '../../host/trouble.js';
 import { sleepMark, sleptSince } from '../../host/sleep.js';
 import {
@@ -168,6 +168,9 @@ export async function runMeeshoBatch({
   // Told which tab is in use, so the stall watchdog in run.js can photograph the
   // supplier panel too rather than only the Seller Hub.
   onPage = null,
+  // Told when the batch is holding for something only a person can do, so the page
+  // can say so on the bar rather than looking frozen.
+  onWaiting = null,
 }) {
   const done = [];
   // Kept so the run's finishing report can say what went wrong here, the same way
@@ -301,6 +304,46 @@ export async function runMeeshoBatch({
         const crashed = pageCrashed(err);
         const used = retried.get(i) || 0;
         const allowed = crashed ? 3 : 2;
+
+        // Or has the panel signed out? Meesho's sign-in ends in an OTP as well, so
+        // this is held rather than retried: see the Seller Hub batch.
+        const signedIn =
+          crashed || !(await tabAnswers(page)) ? true : await isLoggedIn(page).catch(() => true);
+        if (!signedIn) {
+          const held = await note({
+            kind: 'login',
+            what: 'the Meesho panel signed out',
+            detail: err.message,
+            storefront: 'meesho',
+            profile: profile?.name || '',
+            pathName: path.name,
+            where: label,
+            outcome: 'open',
+            page,
+            lines: recentLines().slice(-12).map((l) => l.text || ''),
+          });
+          onWaiting?.('sign in');
+          let backIn = false;
+          try {
+            backIn = await waitForMeeshoSignIn(page, log, { stop, label: profile?.name || 'the' });
+          } finally {
+            onWaiting?.('');
+          }
+          if (backIn) {
+            await settle(held, 'fixed');
+            i -= 1;
+            continue;
+          }
+          await settle(held, 'given-up');
+          broadcast({
+            storefront: 'meesho',
+            type: 'error',
+            text:
+              `Still not signed in. Stopping Meesho here with ${fronts.length - i} catalogues ` +
+              'unattempted — they are untouched and can go out on the next run.',
+          });
+          break;
+        }
 
         const written = await note({
           kind: crashed ? 'crash' : why ? 'house' : 'listing',

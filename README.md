@@ -191,7 +191,7 @@ Flipkart-listing/
             │     fills username → Next → password)
             │              │
             │              ▼  OTP or captcha?
-            │     Wait up to 5 min for manual login
+            │     Hold for a manual login (up to 12 h)
             │              │
             └──────────────┤
                            ▼
@@ -409,6 +409,27 @@ window, the profile, the signed-in session. Only the tab is gone.
 All three are stop-aware: a stop during an outage, or during the pause after a crash,
 ends the run in seconds rather than at the end of the budget.
 
+**The session signed out.** The one failure the app cannot do anything about:
+Flipkart's sign-in and Meesho's both end in an OTP to the seller's phone, so a
+session that expires at 1am stays expired however many times a listing is rebuilt.
+Rebuilding is what used to happen — three goes at one listing, give up, move to the
+next, three goes, give up — and a night ended with four images lost to it. An hour
+earlier and it would have been fifty.
+
+So the run holds instead. Nothing is skipped, nothing is counted as failed, the
+browser window sits there waiting, and the moment somebody signs in it carries on
+with the same listing. Up to twelve hours (`SIGNIN_WAIT_MS`), because the seller's
+answer to this is "I'll log in in the morning and have it running". If nobody comes,
+the batch stops where it is and leaves the rest **unattempted** rather than burned:
+a listing not attempted goes out tomorrow, one marked failed with its SKU spent does
+not.
+
+It is found by navigating to the dashboard after a failure rather than by reading the
+error, because a sign-in wall throws whatever the step it interrupted would have
+thrown — last night's said `locator.click: Timeout 30000ms exceeded`. The bar says
+**Waiting for you to sign in** in amber while it holds, so a held run cannot be
+mistaken for a working one at a glance.
+
 **Nothing is happening.** A crash announces itself; a hang does not. The run is still
 "running", the bar still says 7 of 50, and the browser is sitting on a form nobody is
 filling in — which overnight is indistinguishable from work. Every line a lane says is
@@ -436,7 +457,7 @@ So every interruption is written down a second time, in a panel beside the log.
 
 | | |
 |---|---|
-| **What it was** | A crashed tab, a sleeping machine, a dropped line, a listing Meesho refused, a storefront that could not start, a run that stopped getting anywhere |
+| **What it was** | A crashed tab, a sleeping machine, a dropped line, a session that signed out, a listing Meesho refused, a storefront that could not start, a run that stopped getting anywhere |
 | **Where** | Which storefront, which listing of how many, which path, which seller |
 | **A picture** | The screen as it stood. "Length is required" means nothing six hours later; a photograph of the form means everything. A dead tab cannot be photographed, and the entry says so rather than pretending |
 | **The lines around it** | The last dozen log lines, kept with the entry, so it still reads six weeks on |

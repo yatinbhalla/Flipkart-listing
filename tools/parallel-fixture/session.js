@@ -28,6 +28,7 @@ const newTab = () => {
     storefront: 'flipkart',
     steps: [],
     dead: false,
+    signedOut: false,
     closed: false,
     heap: 0.1,
     url: () => 'https://seller.example.invalid/draft/1',
@@ -98,6 +99,40 @@ export async function getSession() {
   const { workingTab } = await import('../../src/browser/tab.js');
   const page = await workingTab(context);
   return { page, context };
+}
+
+/**
+ * The session expires, as it does overnight.
+ *
+ * Everything the run tries then fails in whatever way the step it interrupted
+ * fails — which is why the run checks the session rather than reading the error.
+ */
+export const signOut = () => {
+  for (const tab of tabs) tab.signedOut = true;
+};
+
+/** And the seller comes down in the morning and signs in. */
+export const signIn = () => {
+  for (const tab of tabs) tab.signedOut = false;
+};
+
+/** Navigates in the real one; here it is simply the answer. */
+export const confirmSignedIn = async () => tabs.every((t) => !t.signedOut);
+
+/** Holds until somebody signs in, or the budget runs out. */
+export async function waitForSignIn(page, log = () => {}, { stop, budgetMs } = {}) {
+  const budget = Number(budgetMs ?? process.env.SIGNIN_WAIT_MS ?? 10_000);
+  log('⚠ NOT SIGNED IN — holding here; nothing is skipped while it waits.');
+  const start = Date.now();
+  while (Date.now() - start < budget) {
+    stop?.();
+    if (!page.signedOut) {
+      log('✓ Signed in — carrying on where it left off.');
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  return false;
 }
 
 /** Kill the tab the run is using, as running out of memory does. */

@@ -21,8 +21,8 @@ import {
   variantSharedImagePaths,
   resolveVariant,
 } from '../store.js';
-import { getSession } from '../../browser/session.js';
-import { restingTab, workingTab, pageCrashed } from '../../browser/tab.js';
+import { getSession, confirmSignedIn, waitForSignIn } from '../../browser/session.js';
+import { restingTab, workingTab, tabAnswers, pageCrashed } from '../../browser/tab.js';
 import * as L from '../../browser/listing.js';
 import {
   MAX_BATCH,
@@ -879,6 +879,8 @@ async function run(req, res) {
               onPage: (p) => {
                 nowOn.page = p;
               },
+              onWaiting: (what) =>
+                broadcast({ storefront: 'meesho', type: 'event', event: 'waiting', what }),
             });
             allDone.push(...listed);
             report.push({
@@ -1067,6 +1069,70 @@ async function run(req, res) {
               const why = interruptionReason(err, sleptSince(mark));
               const crashed = pageCrashed(err);
               const used = retried.get(i) || 0;
+
+              /**
+               * Has the session gone?
+               *
+               * This is the one failure the app cannot do anything about. Flipkart's
+               * sign-in ends with an OTP to the seller's phone, so a session that
+               * expires at 1am stays expired however many times the listing is
+               * rebuilt — and rebuilding is exactly what used to happen: three goes
+               * at one listing, give up, move to the next, three goes, give up. Four
+               * images were lost to it on the night this came from. Fifty would have
+               * been, had it happened an hour earlier.
+               *
+               * So the run holds instead. Nothing is skipped, nothing is counted as
+               * failed, and the moment somebody signs in it carries on with the same
+               * listing. Checked by navigating, not by reading the error: a sign-in
+               * wall throws whatever the step it interrupted would have thrown, and
+               * the half-built draft is already lost by this point anyway.
+               */
+              const signedIn =
+                crashed || !(await tabAnswers(page))
+                  ? true
+                  : await confirmSignedIn(page, log, stop);
+
+              if (!signedIn) {
+                const held = await note({
+                  kind: 'login',
+                  what: 'the Seller Hub session signed out',
+                  detail: err.message,
+                  storefront,
+                  profile: profile.name || '',
+                  pathName: path.name,
+                  where: label,
+                  outcome: 'open',
+                  page,
+                  lines: recentLines().slice(-12).map((l) => l.text || ''),
+                });
+                // On the bar, not just in the log: the seller looks at this page in
+                // the morning, and a run that is holding must not read as a run that
+                // is working.
+                broadcast({ storefront, type: 'event', event: 'waiting', what: 'sign in' });
+                let backIn = false;
+                try {
+                  backIn = await waitForSignIn(page, log, { stop });
+                } finally {
+                  broadcast({ storefront, type: 'event', event: 'waiting', what: '' });
+                }
+                if (backIn) {
+                  await settle(held, 'fixed');
+                  // The same listing, and no retry spent on it: nothing about it was
+                  // wrong.
+                  i -= 1;
+                  continue;
+                }
+                // Still nobody. Stopping here leaves the rest of the batch unlisted
+                // rather than burned — every one of them would fail the same way, and
+                // a listing not attempted can be run tomorrow.
+                await settle(held, 'given-up');
+                fail(
+                  `Still not signed in. Stopping ${storefront} here with ` +
+                    `${fronts.length - i} listings unattempted — they are untouched and ` +
+                    'can go out on the next run.',
+                );
+                break;
+              }
               // A crashed tab gets one more go than the rest. Nothing about the listing
               // was wrong — Chromium simply ran out of memory holding the form — and the
               // seller's own fix, a reload, works nearly every time.

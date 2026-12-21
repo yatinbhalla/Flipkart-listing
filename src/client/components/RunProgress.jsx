@@ -30,6 +30,10 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
   // One name above both bars would then be the wrong name for one of them.
   const names = [...new Set(perLane.map((l) => l.pathName).filter(Boolean))];
   const together = names.length < 2;
+  // Held for something only a person can do. Said at the top whether there is one
+  // browser or two: with one, there are no per-lane rows to say it in, and this is
+  // the thing the seller most needs to see on walking up to the machine.
+  const held = lanes.filter((l) => l.waiting);
 
   return (
     <div className="rounded-xl border border-fk-blue/30 bg-fk-blue/5 p-4">
@@ -58,6 +62,17 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
         <p className="mb-2 truncate text-[11px] text-slate-600">{names[0] || pathName}</p>
       )}
 
+      {held.length > 0 && (
+        <p className="mb-2 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800 ring-1 ring-amber-200">
+          <strong>Waiting for you to sign in</strong>
+          {held.length < lanes.length || lanes.length > 1
+            ? ` — ${held.map((l) => LABEL[l.storefront] || l.storefront).join(' and ')}`
+            : ''}
+          . The browser window is open and waiting; nothing is being skipped, and the run
+          carries on by itself the moment you are in.
+        </p>
+      )}
+
       <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
         <div
           className="h-full rounded-full bg-fk-blue transition-all duration-500"
@@ -74,6 +89,7 @@ export default function RunProgress({ running, pathName, progress, lanes = [] })
               <span className="text-slate-500">
                 {lane.total > 0 ? `${lane.completed} of ${lane.total}` : 'starting…'}
               </span>
+              {lane.waiting && <span className="text-amber-700">· waiting for a sign-in</span>}
               {lane.failed > 0 && <span className="ml-auto text-rose-600">{lane.failed} failed</span>}
             </div>
             {!together && lane.pathName && (

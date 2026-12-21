@@ -10,7 +10,20 @@ import { workingTab } from './tab.js';
 // survives Flipkart's session-token rotation.
 const PROFILE_DIR = path.resolve('data/.browser-profile');
 const HUB_URL = 'https://seller.flipkart.com/index.html#dashboard/home-page';
-const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * How long to wait for a human to sign in.
+ *
+ * Twelve hours, because of when it is needed. Flipkart's sign-in ends in an OTP to
+ * the seller's phone, and no amount of retrying gets past that — so a session that
+ * expires at 1am is not an error the app can fix, it is an error the app should
+ * wait out. The seller's own words: "I'll just log in the morning and have it
+ * running." Five minutes covered the case where somebody was sitting there; it
+ * failed the case that actually happens.
+ */
+export const SIGNIN_WAIT_MS = Number(process.env.SIGNIN_WAIT_MS ?? 12 * 60 * 60 * 1000);
+
+/** How often to say it is still waiting. Often enough to be alive, rarely enough to read. */
+const REMIND_EVERY_MS = 15 * 60 * 1000;
 
 // The signed-out marketing page is slow — 26 seconds from goto to rendered, in one
 // measured run — and the old code gave it no time at all: it asked whether a login
@@ -290,25 +303,58 @@ export async function getSession(log = console.log, { stop } = {}) {
     log('No FLIPKART_EMAIL / FLIPKART_PASSWORD in .env — nothing to sign in with.');
   }
 
-  log('⚠ NOT SIGNED IN — log into Seller Hub in the Chromium window that just opened.');
-  log(`   The run is paused and will continue by itself once you are in (up to ${LOGIN_TIMEOUT_MS / 60000} min).`);
-
-  const start = Date.now();
-  while (Date.now() - start < LOGIN_TIMEOUT_MS) {
-    await page.waitForTimeout(2500);
-    if (await looksSignedIn(page)) {
-      log('✓ Login detected — the session is saved for next time.');
-      // Land on a known route before handing the page to the executor.
-      await page.goto(HUB_URL, { waitUntil: 'domcontentloaded' }).catch(() => {});
-      await page.waitForTimeout(3000);
-      return { context, page };
-    }
+  if (await waitForSignIn(page, log, { stop })) {
+    // Land on a known route before handing the page to the executor.
+    await page.goto(HUB_URL, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    await page.waitForTimeout(3000);
+    return { context, page };
   }
   throw new Error(
     'Timed out waiting for Flipkart login. Sign in once in the Chromium window, then run again — ' +
       'the session is saved after that.',
   );
 }
+
+/**
+ * Hold until somebody signs in.
+ *
+ * Passive throughout: it watches the page the seller is typing into and never
+ * navigates, because reloading mid-OTP throws the step away. Stop-aware, so the
+ * seller who would rather abandon the night can.
+ */
+export async function waitForSignIn(page, log = () => {}, { stop, budgetMs = SIGNIN_WAIT_MS } = {}) {
+  const hours = Math.round(budgetMs / 3_600_000);
+  log('⚠ NOT SIGNED IN — log into Seller Hub in the Chromium window.');
+  log(
+    `   The run is holding here and will carry on by itself the moment you are in — ` +
+      `for up to ${hours >= 1 ? `${hours} h` : `${Math.round(budgetMs / 60_000)} min`}. ` +
+      'Nothing is skipped while it waits.',
+  );
+
+  const start = Date.now();
+  let reminded = Date.now();
+  while (Date.now() - start < budgetMs) {
+    stop?.();
+    await page.waitForTimeout(2500);
+    if (await looksSignedIn(page)) {
+      const mins = Math.round((Date.now() - start) / 60_000);
+      log(`✓ Signed in${mins ? ` after ${mins} min` : ''} — carrying on where it left off.`);
+      return true;
+    }
+    if (Date.now() - reminded >= REMIND_EVERY_MS) {
+      reminded = Date.now();
+      log(`   still waiting for the sign-in (${Math.round((Date.now() - start) / 60_000)} min)…`);
+    }
+  }
+  return false;
+}
+
+/**
+ * Is the browser still signed in? Navigates to find out, so it is the answer
+ * rather than a guess — for use after a listing has already failed, where there is
+ * no half-built form left to protect.
+ */
+export const confirmSignedIn = (page, log = () => {}, stop) => isLoggedIn(page, log, stop);
 
 /**
  * The login steps on their own, for the fixture that stands in for the real page.

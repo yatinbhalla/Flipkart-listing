@@ -9,6 +9,7 @@ const KIND = {
   house: { word: 'The machine', tone: 'bg-sky-50 text-sky-700 ring-sky-200' },
   refused: { word: 'Refused', tone: 'bg-rose-50 text-rose-700 ring-rose-200' },
   browser: { word: 'Could not start', tone: 'bg-rose-50 text-rose-700 ring-rose-200' },
+  login: { word: 'Needed a sign-in', tone: 'bg-amber-50 text-amber-700 ring-amber-200' },
   listing: { word: 'This listing', tone: 'bg-slate-100 text-slate-700 ring-slate-200' },
   trouble: { word: 'Trouble', tone: 'bg-slate-100 text-slate-700 ring-slate-200' },
 };

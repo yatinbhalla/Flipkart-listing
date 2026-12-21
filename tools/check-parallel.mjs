@@ -308,6 +308,80 @@ console.log('\nOne storefront on its own');
   ok('and it does not claim to be running two', !said);
 }
 
+console.log('\nWhen the session signs out mid-batch');
+{
+  // The night this came from: the Seller Hub session expired, and every listing
+  // after it was built three times and abandoned — four images lost to something
+  // no amount of retrying could fix, because Flipkart's sign-in ends in an OTP to
+  // the seller's phone. Had it happened an hour earlier it would have been fifty.
+  stub.reset();
+  await session.reset();
+  const started = runRequest({ body: body(['flipkart']) }, collector());
+  setTimeout(() => session.signOut(), 120);
+  // The seller comes down in the morning.
+  setTimeout(() => session.signIn(), 500);
+  await started;
+  const events = [...stub.events];
+  const report = row(events, 'flipkart');
+
+  ok('it says it is waiting', events.some((e) => /NOT SIGNED IN/.test(e.text || '')), 'nothing said');
+  ok(
+    'and the bar is told, so a held run does not look like a working one',
+    events.some((e) => e.event === 'waiting' && e.what === 'sign in'),
+  );
+  ok(
+    'the waiting is cleared once they are in',
+    events.filter((e) => e.event === 'waiting').at(-1)?.what === '',
+  );
+  ok('nothing was skipped', report?.listed === 4, JSON.stringify(report));
+  ok('and nothing was burned', report?.failed === 0, JSON.stringify(report?.errors));
+  const starts = events.filter((e) => e.event === 'item-start').map((e) => e.index);
+  ok(
+    'the listing it stopped on is the one it went back to',
+    starts.some((v, i) => starts.indexOf(v) !== i),
+    JSON.stringify(starts),
+  );
+  ok(
+    'and every listing was begun, in order',
+    [0, 1, 2, 3].every((n) => starts.includes(n)),
+    JSON.stringify(starts),
+  );
+}
+
+console.log('\nWhen nobody ever signs in');
+{
+  // The other half of leaving it alone: the rest of the batch is left unattempted
+  // rather than spent. A listing not attempted can go out tomorrow; one marked
+  // failed with its SKU burned cannot.
+  stub.reset();
+  await session.reset();
+  process.env.SIGNIN_WAIT_MS = '300';
+  const started = runRequest({ body: body(['flipkart']) }, collector());
+  // Part-way in, so there is both something listed and something left.
+  setTimeout(() => session.signOut(), 260);
+  await started;
+  delete process.env.SIGNIN_WAIT_MS;
+  const events = [...stub.events];
+  const report = row(events, 'flipkart');
+
+  ok('it gave up waiting', events.some((e) => /Still not signed in/.test(e.text || '')));
+  ok('it listed what it could before the wall', report?.listed > 0, JSON.stringify(report));
+  ok('it did not list everything', report?.listed < 4, JSON.stringify(report));
+  ok(
+    'and it failed nothing — the rest are untouched',
+    report?.failed === 0,
+    JSON.stringify(report?.errors),
+  );
+  ok(
+    'the run still reported and did not hang',
+    Boolean(finished(events)),
+  );
+  ok(
+    'the bar is not left saying it is waiting',
+    events.filter((e) => e.event === 'waiting').at(-1)?.what === '',
+  );
+}
+
 console.log('\nWhat the morning finds in the trouble log');
 {
   // Everything above has been breaking things on purpose for the last few seconds:
@@ -334,6 +408,14 @@ console.log('\nWhat the morning finds in the trouble log');
     'with no picture, because a dead tab cannot be photographed',
     crashes.every((e) => !e.shot && /died/.test(e.shotNote || '')),
     JSON.stringify(crashes.map((e) => e.shotNote)),
+  );
+
+  const signIns = all.filter((e) => e.kind === 'login');
+  ok('the sign-in walls are in there', signIns.length >= 2, `${signIns.length}`);
+  ok(
+    'one waited and was got past, one was not',
+    signIns.some((e) => e.outcome === 'fixed') && signIns.some((e) => e.outcome === 'given-up'),
+    JSON.stringify(signIns.map((e) => e.outcome)),
   );
 
   const lost = all.filter((e) => e.outcome === 'given-up');

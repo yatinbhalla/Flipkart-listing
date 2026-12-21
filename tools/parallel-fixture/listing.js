@@ -18,6 +18,9 @@ export const fault = { on: null };
 async function step(name, page, log, ms = 12) {
   // A tab Chromium has killed answers nothing, whatever it is asked.
   if (page.dead || page.closed) throw new Error('page.click: Target crashed');
+  // A signed-out panel fails in whatever way the step it interrupted fails: the
+  // form simply is not there. Nothing in the message says "sign in".
+  if (page.signedOut) throw new Error('locator.click: Timeout 30000ms exceeded');
   if (fault.on === `${page.storefront}:${name}`) throw new Error(`${name} failed on purpose`);
   await wait(ms * PACE);
   page.steps.push(name);
@@ -41,6 +44,13 @@ export const selectVertical = async (page, vertical, log, { partner } = {}) => {
   // watchdog. Both for driving the real server, where a harness cannot reach in.
   if (Number(process.env.FIXTURE_FAIL_AT ?? 0) === seen) {
     throw new Error('Not ready for QC — Color is required on Primary');
+  }
+  // FIXTURE_SIGNOUT_AT=2: the session expires as listing 2 opens its form, and comes
+  // back FIXTURE_SIGNIN_AFTER_MS later — the seller coming down in the morning.
+  if (Number(process.env.FIXTURE_SIGNOUT_AT ?? 0) === seen) {
+    page.signedOut = true;
+    const back = Number(process.env.FIXTURE_SIGNIN_AFTER_MS ?? 0);
+    if (back) setTimeout(() => { page.signedOut = false; }, back);
   }
   if (Number(process.env.FIXTURE_HANG_AT ?? 0) === seen) {
     log?.('  (hanging on purpose)');
