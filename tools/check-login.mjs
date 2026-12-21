@@ -126,5 +126,63 @@ try {
   await browser.close();
 }
 
+// ── and getting back in overnight, which is a different question ─────────
+// The two storefronts need opposite things here. Flipkart's sign-in ends in an OTP
+// to the seller's phone, so a session that expires at 1am can only be waited out.
+// Meesho's is an email and a password in .env and nothing else — so waiting for a
+// person would be a night thrown away for a twenty-second job.
+{
+  const calls = [];
+  const say = (m) => calls.push(String(m));
+  const account = { label: 'Fixture Seller', emailVar: 'X_EMAIL', passwordVar: 'X_PASSWORD' };
+  // Enough of a page for the escalation; the login itself is injected. The URL is
+  // one the real signed-in test rejects out of hand, so the last-resort wait does
+  // its real work and simply never sees anybody arrive.
+  const page = {
+    goto: async () => {},
+    waitForTimeout: async () => {},
+    waitForLoadState: async () => {},
+    url: () => 'https://supplier.example.invalid/login',
+  };
+
+  let logins = 0;
+  const signedIn = async (how) =>
+    (await import('../src/browser/meesho/session.js')).signInAgain(page, say, {
+      account,
+      check: async () => how.inAlready,
+      login: async () => {
+        logins += 1;
+        return how.credentialsWork;
+      },
+      onHold: () => calls.push('HELD'),
+      // The real budget is twelve hours, read when the module loads. A check cannot
+      // sit through that, and should not be setting environment variables to say so.
+      budgetMs: 200,
+    });
+
+  check(
+    'a panel that is still signed in is left alone',
+    await signedIn({ inAlready: true }),
+    true,
+  );
+  check('and nothing was typed at it', logins, 0);
+
+  check(
+    'one that has signed out is signed back in from .env',
+    await signedIn({ inAlready: false, credentialsWork: true }),
+    true,
+  );
+  check('without waiting for anybody', calls.includes('HELD'), false);
+  check('having actually used the credentials', logins, 1);
+
+  // Only when those stop working is this a thing for a person.
+  check(
+    'credentials that no longer work fall back to a person',
+    await signedIn({ inAlready: false, credentialsWork: false }),
+    false,
+  );
+  check('and the page is told to say so', calls.includes('HELD'), true);
+}
+
 console.log(pass ? '\nall checks passed' : '\nFAILURES above');
 process.exit(pass ? 0 : 1);

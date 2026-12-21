@@ -34,9 +34,13 @@ const DEFAULT_ACCOUNT = {
 // makes a naive check report success.
 const LOGIN_URL = 'https://supplier.meesho.com/panel/v3/new/root/login';
 /**
- * How long to wait for a human to sign in — twelve hours, the same as the Seller
- * Hub's. Meesho's sign-in ends in an OTP too, and a session that expires at 1am is
- * something to wait out rather than something to fail.
+ * How long to wait for a human to sign in — the last resort here, not the first.
+ *
+ * Unlike the Seller Hub, Meesho's sign-in is an email and a password and nothing
+ * else: no OTP, nothing anybody has to be awake for. So a panel that signs out
+ * overnight is signed back in from .env on the spot, and this budget only matters
+ * when those credentials no longer work — a changed password, a panel asking
+ * something new — which is a thing for the seller to look at in the morning.
  */
 export const SIGNIN_WAIT_MS = Number(process.env.SIGNIN_WAIT_MS ?? 12 * 60 * 60 * 1000);
 const REMIND_EVERY_MS = 15 * 60 * 1000;
@@ -223,6 +227,40 @@ export async function getMeeshoSession(log = console.log, { account } = {}) {
 }
 
 /**
+ * Get back in, mid-run, after the panel has signed itself out.
+ *
+ * In order of what it costs: already in, then the credentials in .env, and only
+ * then a person. The middle step is the point of this — Meesho needs no OTP, so a
+ * session that expires at 1am is a twenty-second interruption rather than a night
+ * spent waiting for someone to wake up.
+ *
+ * `login` and `check` are injectable so the escalation can be driven in a check
+ * without a browser or an account; nothing else should pass them.
+ */
+export async function signInAgain(
+  page,
+  log = () => {},
+  { account, stop, onHold, budgetMs, login = attemptLogin, check = isLoggedIn } = {},
+) {
+  const want = account || DEFAULT_ACCOUNT;
+  if (await check(page)) return true;
+
+  log(`${want.label}'s Meesho panel has signed out — signing back in from .env…`);
+  await page.goto?.(LOGIN_URL, { waitUntil: 'domcontentloaded' }).catch(() => {});
+  await page.waitForTimeout?.(3000);
+  if (await login(page, log, want)) {
+    log(`✓ Signed back in to ${want.label}'s Meesho panel — carrying on where it left off.`);
+    return true;
+  }
+
+  // The credentials did not get back in. Now, and only now, is this a thing for a
+  // person: the password has changed, or Meesho is asking something new.
+  log('The saved credentials did not get back in.');
+  onHold?.();
+  return waitForMeeshoSignIn(page, log, { stop, budgetMs, label: want.label });
+}
+
+/**
  * Hold until somebody signs in to the supplier panel.
  *
  * No re-navigation while polling: reloading the page mid-login throws away a
@@ -231,18 +269,19 @@ export async function getMeeshoSession(log = console.log, { account } = {}) {
 export async function waitForMeeshoSignIn(
   page,
   log = () => {},
-  { stop, budgetMs = SIGNIN_WAIT_MS, label = 'the' } = {},
+  { stop, budgetMs, label = 'the' } = {},
 ) {
-  const hours = Math.round(budgetMs / 3_600_000);
+  const budget = budgetMs ?? SIGNIN_WAIT_MS;
+  const hours = Math.round(budget / 3_600_000);
   log(
     `⚠ NOT SIGNED IN — log in to ${label}'s Meesho panel in the Chromium window. The run ` +
       `is holding here and carries on by itself the moment you are in, for up to ` +
-      `${hours >= 1 ? `${hours} h` : `${Math.round(budgetMs / 60_000)} min`}. Nothing is ` +
+      `${hours >= 1 ? `${hours} h` : `${Math.round(budget / 60_000)} min`}. Nothing is ` +
       'skipped while it waits.',
   );
   const start = Date.now();
   let reminded = Date.now();
-  while (Date.now() - start < budgetMs) {
+  while (Date.now() - start < budget) {
     stop?.();
     if (await isLoggedIn(page)) {
       const mins = Math.round((Date.now() - start) / 60_000);

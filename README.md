@@ -409,20 +409,25 @@ window, the profile, the signed-in session. Only the tab is gone.
 All three are stop-aware: a stop during an outage, or during the pause after a crash,
 ends the run in seconds rather than at the end of the budget.
 
-**The session signed out.** The one failure the app cannot do anything about:
-Flipkart's sign-in and Meesho's both end in an OTP to the seller's phone, so a
-session that expires at 1am stays expired however many times a listing is rebuilt.
-Rebuilding is what used to happen — three goes at one listing, give up, move to the
-next, three goes, give up — and a night ended with four images lost to it. An hour
-earlier and it would have been fifty.
+**The session signed out.** A session that expires at 1am stays expired however many
+times a listing is rebuilt — and rebuilding is what used to happen: three goes at one
+listing, give up, move to the next, three goes, give up. A night ended with four
+images lost to it. An hour earlier and it would have been fifty.
 
-So the run holds instead. Nothing is skipped, nothing is counted as failed, the
-browser window sits there waiting, and the moment somebody signs in it carries on
-with the same listing. Up to twelve hours (`SIGNIN_WAIT_MS`), because the seller's
-answer to this is "I'll log in in the morning and have it running". If nobody comes,
-the batch stops where it is and leaves the rest **unattempted** rather than burned:
-a listing not attempted goes out tomorrow, one marked failed with its SKU spent does
-not.
+The two storefronts need opposite things here, and the difference is the OTP:
+
+- **Meesho** needs an email and a password and nothing else, both in `.env`. So the
+  panel is signed back in on the spot and the run carries on — a twenty-second
+  interruption. A person is only asked for when those credentials stop working.
+- **Flipkart** ends its sign-in with an OTP to the seller's phone. Nothing the app
+  can do gets past that, so it holds instead: nothing skipped, nothing counted as
+  failed, the browser window sitting there, and the moment somebody signs in it
+  carries on with the same listing. Up to twelve hours (`SIGNIN_WAIT_MS`), because
+  the seller's answer to this is "I'll log in in the morning and have it running".
+
+If nobody ever comes, the batch stops where it is and leaves the rest **unattempted**
+rather than burned: a listing not attempted goes out tomorrow, one marked failed with
+its SKU spent does not.
 
 It is found by navigating to the dashboard after a failure rather than by reading the
 error, because a sign-in wall throws whatever the step it interrupted would have

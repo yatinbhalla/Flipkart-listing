@@ -48,7 +48,9 @@ process.chdir(root);
 
 // ── 2. One run, two storefronts, one set of numbers on the page ───────────────
 {
-  process.env.PORT = '0'; // listen on whatever is free: the seller's own app may be up
+  // The API's own port, not the web one: PORT is the page's, and the API takes
+  // PORT + 1 — so asking for a free port that way asked for port 1.
+  process.env.API_PORT = '0'; // listen on whatever is free: the seller's own app may be up
   const index = await import(pathToFileURL(path.join(here, 'src/server/index.js')).href);
   const { broadcast, runStatus } = index;
   const event = (event, extra = {}) => broadcast({ type: 'event', event, ...extra });

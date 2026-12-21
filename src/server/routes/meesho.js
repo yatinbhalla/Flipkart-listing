@@ -17,7 +17,7 @@ import {
   variantSharedImagePaths,
   resolveVariant,
 } from '../store.js';
-import { getMeeshoSession, isLoggedIn, waitForMeeshoSignIn } from '../../browser/meesho/session.js';
+import { getMeeshoSession, isLoggedIn, signInAgain } from '../../browser/meesho/session.js';
 import { createCatalog, MAX_PRODUCTS } from '../../browser/meesho/listing.js';
 import { MAX_BATCH, archivedBlocker, CRASH_BREATHERS_MS } from '../constants.js';
 import { jitterPrice } from '../price.js';
@@ -322,10 +322,15 @@ export async function runMeeshoBatch({
             page,
             lines: recentLines().slice(-12).map((l) => l.text || ''),
           });
-          onWaiting?.('sign in');
+          // No OTP here: the panel is signed back in from .env on the spot, and the
+          // bar is only told to say "waiting" if those credentials stop working.
           let backIn = false;
           try {
-            backIn = await waitForMeeshoSignIn(page, log, { stop, label: profile?.name || 'the' });
+            backIn = await signInAgain(page, log, {
+              account: meeshoAccount(profile),
+              stop,
+              onHold: () => onWaiting?.('sign in'),
+            });
           } finally {
             onWaiting?.('');
           }
@@ -339,8 +344,9 @@ export async function runMeeshoBatch({
             storefront: 'meesho',
             type: 'error',
             text:
-              `Still not signed in. Stopping Meesho here with ${fronts.length - i} catalogues ` +
-              'unattempted — they are untouched and can go out on the next run.',
+              `Still not signed in — the saved credentials are not getting in. Stopping Meesho ` +
+              `here with ${fronts.length - i} catalogues unattempted: they are untouched and ` +
+              'can go out once the .env password is right again.',
           });
           break;
         }

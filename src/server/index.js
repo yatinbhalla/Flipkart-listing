@@ -477,9 +477,15 @@ app.get('/api/health', (_req, res) => {
  * PORT + 1 when a host assigned one, 3002 otherwise. vite.config.js derives the
  * proxy target the same way; keep the two in step.
  */
-const PORT =
-  Number(process.env.API_PORT) ||
-  (process.env.PORT ? Number(process.env.PORT) + 1 : 3002);
+const asked = (name) => {
+  const raw = process.env[name];
+  return raw === undefined || raw === '' ? null : Number(raw);
+};
+// 0 means "any free port", and has to survive being read: `Number(x) || fallback`
+// threw it away as falsy, and `PORT + 1` turned it into port 1, which nothing is
+// allowed to bind. A check asking for a free port got "Port 1 is already in use"
+// instead — rarely enough to look like a flake.
+const PORT = asked('API_PORT') ?? (asked('PORT') ? asked('PORT') + 1 : 3002);
 
 // On first boot, seed the Table Cover path from the listing that was built by hand
 // so there is something runnable immediately.
