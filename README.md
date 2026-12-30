@@ -287,7 +287,7 @@ Single-screen app — everything the daily workflow needs is on one view.
 |---|---|
 | `RunPanel` | Per-variant front-image upload, copy/SKU preview with expandable descriptions and keyword pills, QC opt-in, readiness-gated run button |
 | `SharedImages` | Uploads slots 2–5 once per path, with a ready/missing badge |
-| `LiveLog` | Colour-coded by message type, auto-scrolls, `clear` button |
+| `LiveLog` | Colour-coded by message type, follows the newest line, `clear` button. A box per storefront once two are listing |
 | `RunReport` | What the last stretch of listing did — every path of a queued batch, every storefront each was listed on, and the paths that never started, with the reason |
 | `TroublePanel` | Everything that went wrong, including what the app put right by itself — with the screen as it stood |
 | `ProfilePicker` / `ProfilePanel` | Whose shop is being listed, and whether that profile is ready to list at all |
@@ -522,9 +522,21 @@ each browser's own path name once the two diverge.
 - **The log.** Interleaved lines are unreadable without knowing who is talking, so
   each line carries its storefront while more than one browser is listing — asked
   as the line is written, not once at the start, because two browsers on different
-  paths are two separate single-lane runs sharing one log: `FK` / `MS` in the
-  Activity panel, `[flipkart]` in `data/runs/log-<date>.txt`. A quiet night with
-  one browser reads exactly as it did.
+  paths are two separate single-lane runs sharing one log: `[flipkart]` in
+  `data/runs/log-<date>.txt`. On the page a tag was never going to be enough to
+  read a night of two batches counting *"listing 7/30"* past each other, so once a
+  second storefront speaks the Activity panel gives each one a box of its own,
+  scrolling on its own, with the lines nobody owns (the queue, the keep-awake
+  hold, a connection coming back) in a short box underneath. A quiet night with
+  one browser reads exactly as it did: one column, one scrollbar.
+- **Keeping up with the end of the log.** Each box follows its own newest line,
+  and stops following the moment you scroll up to read something — the next line
+  no longer yanks you back down, and the other boxes carry on regardless. Where it
+  is sitting is measured during the render, while the page still holds the
+  previous lines, because asking afterwards races the lines arriving: the pin
+  fires, the browser queues the scroll event, two more lines land before it is
+  delivered, and the handler decides you must have scrolled away. That stranded
+  the Flipkart column a thousand pixels behind itself for the rest of a run.
 - **Whose bar is whose.** Each run stamps its bars with a `runId`, because
   clearing "the Meesho bar" when a run ends wiped a bar that by then belonged to
   the next path. The morning report, equally, is one row per path with every
