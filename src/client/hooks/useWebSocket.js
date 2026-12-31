@@ -11,6 +11,11 @@ const stamp = (line) => ({ ...line, at: line.at ? new Date(line.at) : new Date()
 export function useWebSocket() {
   const [lines, setLines] = useState([]);
   const [events, setEvents] = useState({});
+  // Form-tab counts, a set per storefront. Kept apart from `events`, which holds one
+  // message per event name: Flipkart fills its tabs, then Shopsy fills its own in the
+  // same browser, and in a single slot the second simply replaced the first — leaving
+  // counts on screen with nothing to say whose they were or that they had changed.
+  const [tabs, setTabs] = useState({});
   const ref = useRef(null);
 
   useEffect(() => {
@@ -25,6 +30,23 @@ export function useWebSocket() {
         const data = JSON.parse(msg.data);
         if (data.type === 'event') {
           setEvents((prev) => ({ ...prev, [data.event]: data }));
+          if (data.event === 'tabs') {
+            setTabs((prev) => {
+              // Only this run's. A queued path picks up where the last left off, and
+              // its predecessor's counts are not this path's progress.
+              const mine = data.runId
+                ? Object.fromEntries(
+                    Object.entries(prev).filter(([, t]) => t.runId === data.runId),
+                  )
+                : prev;
+              return {
+                ...mine,
+                [data.storefront || 'run']: { states: data.states, runId: data.runId },
+              };
+            });
+          }
+          // A new run starts from nothing, so last night's counts do not greet it.
+          if (data.event === 'run-started') setTabs({});
           return;
         }
         // What the server said before this page was listening. Sent once, on
@@ -50,5 +72,5 @@ export function useWebSocket() {
     };
   }, []);
 
-  return { lines, events, clear: () => setLines([]) };
+  return { lines, events, tabs, clear: () => setLines([]) };
 }

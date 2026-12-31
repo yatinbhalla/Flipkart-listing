@@ -996,7 +996,10 @@ async function run(req, res) {
               );
 
               const { states, problems, ready } = await L.verifyReady(page);
-              broadcast({ storefront, type: 'event', event: 'tabs', states });
+              // Whose counts these are, and which run they belong to. One slot for
+              // all of them meant Shopsy's counts landed on top of Flipkart's with
+              // nothing on screen to say they had changed hands.
+              broadcast({ storefront, type: 'event', event: 'tabs', runId, states });
 
               if (!ready) {
                 throw new Error(`Not ready for QC — ${problems.join('; ')}`);

@@ -25,8 +25,12 @@ import ProfilePanel from './components/ProfilePanel.jsx';
  */
 const STORED_PROFILE = 'listonce.profile';
 
+/** A fixed reading order, so the Tab status blocks do not swap places between runs. */
+const STOREFRONTS = ['flipkart', 'shopsy', 'meesho'];
+const LABEL = { flipkart: 'Flipkart', shopsy: 'Shopsy', meesho: 'Meesho' };
+
 export default function App() {
-  const { lines, events, clear } = useWebSocket();
+  const { lines, events, tabs, clear } = useWebSocket();
   const [profiles, setProfiles] = useState([]);
   const [profileId, setProfileId] = useState(
     () => window.localStorage.getItem(STORED_PROFILE) || 'yatin-fabrico',
@@ -490,16 +494,26 @@ export default function App() {
             {/* Only while a run is going. These counts belong to the run that filled
                 them, and Meesho runs never send them — so left up afterwards the
                 panel reads as live progress of a listing that finished hours ago. */}
-            {running && events.tabs && (
+            {running && Object.keys(tabs).length > 0 && (
               <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
                 <h3 className="mb-2 text-sm font-semibold">Tab status</h3>
-                {Object.entries(events.tabs.states).map(([name, s]) => (
-                  <div key={name} className="flex justify-between py-0.5">
-                    <span className="truncate pr-2 text-slate-600">{name}</span>
-                    <span className={s.errors ? 'text-rose-600' : 'text-emerald-600'}>
-                      {s.filled != null ? `${s.filled}/${s.total}` : '—'}
-                      {s.errors ? ` · ${s.errors} err` : ' ✓'}
-                    </span>
+                {/* One block per storefront, named only when there is more than one:
+                    with a single browser filling forms there is nothing to confuse it
+                    with, and the panel reads as it always did. */}
+                {STOREFRONTS.filter((f) => tabs[f]).map((front, n) => (
+                  <div key={front} className={n ? 'mt-3 border-t border-slate-100 pt-2' : ''}>
+                    {Object.keys(tabs).length > 1 && (
+                      <div className="mb-1 font-semibold text-slate-600">{LABEL[front]}</div>
+                    )}
+                    {Object.entries(tabs[front].states).map(([name, s]) => (
+                      <div key={name} className="flex justify-between py-0.5">
+                        <span className="truncate pr-2 text-slate-600">{name}</span>
+                        <span className={s.errors ? 'text-rose-600' : 'text-emerald-600'}>
+                          {s.filled != null ? `${s.filled}/${s.total}` : '—'}
+                          {s.errors ? ` · ${s.errors} err` : ' ✓'}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>
