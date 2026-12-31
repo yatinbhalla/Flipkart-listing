@@ -45,6 +45,17 @@ const sentence = (s) => {
 const article = (word) => (/^[aeiou]/i.test(String(word).trim()) ? 'an' : 'a');
 
 const list = (a) => (Array.isArray(a) ? a.filter(Boolean) : [a].filter(Boolean));
+
+/**
+ * The first of several field names to hold anything.
+ *
+ * Verticals name the same thing differently — a Table Cover's `material` and
+ * `colorText` are a Blanket's `outerMaterial` and `brandColor` — so a reader that
+ * knows only one name silently gets nothing. `buildSpecs` in content.js already
+ * falls through the aliases; this is the same idea for the copy, which had been
+ * dropping an empty colour into the middle of a sentence instead.
+ */
+const alias = (...values) => values.map(list).find((l) => l.length) || [];
 const pickAt = (arr, i) => arr[i % arr.length];
 
 /** "Cap, Top, Bib, Pyjama and Footed Pyjama" — a written list, not a comma dump. */
@@ -61,7 +72,14 @@ const listWords = (a) =>
  * product was.
  */
 export function colourWord(v) {
-  const found = list(v.colorText)[0] || list(v.colorRefiner)[0] || list(v.color)[0] || '';
+  // `brandColor` last, which is the opposite of the order buildSpecs uses, and
+  // deliberately so: it is Flipkart's Brand Color, a whole descriptive phrase
+  // rather than a colour. The spec table wants it — "Pink Black Furry Check" is
+  // exactly right in a row labelled Brand Color — but a sentence does not: "a
+  // pink black furry check fridge top cover" is not a thing anybody types. So the
+  // plain colour words are preferred, and brandColor is what is left when a path
+  // carries nothing else, as the baby dohar and hooded towel paths do.
+  const found = alias(v.colorText, v.colorRefiner, v.color, v.brandColor)[0] || '';
   return String(found).toLowerCase();
 }
 
@@ -389,7 +407,7 @@ function parts(path, v) {
   // every existing path keeps the inch string it already composes.
   const size = v.sizeLabel || `${v.sizeInches.width}x${v.sizeInches.length} inch`;
   const colour = colourWord(v);
-  const material = list(v.material).join(' ').toLowerCase() || '';
+  const material = alias(v.material, v.outerMaterial).join(' ').toLowerCase();
   const contents = packContents(path, v);
   const pack = contents.count || 1;
   return {
